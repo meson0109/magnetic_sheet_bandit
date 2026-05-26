@@ -1,0 +1,40 @@
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# Local IDE / agent state
+.vscode/
+.idea/
+.agents/
+.codex/
+
+# Runtime logs
+*.log
+
+# Large simulation outputs.
+# Keep markdown summaries/indexes so GitHub records what each run means,
+# but avoid committing hundreds of MB of CSV/PNG/XML/work files.
+results/**
+!results/
+!results/**/*.md
+!results/archive/
+!results/archive/**/
+!results/archive/**/*.md
+
+# Voxelyze temporary/generated files
+**/work/
+**/fitnessFiles/
+**/allIndividualsData/
+**/generationsData/
+**/finalData/
+
+# OS noise
+.DS_Store
+Thumbs.db

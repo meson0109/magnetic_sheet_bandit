@@ -1,0 +1,9 @@
+# 第一版沿用原项目的 conda 环境即可：
+# conda activate magsoft
+#
+# mock backend 需要：
+numpy
+#
+# ucb backend 如果想使用 Gaussian Process，需要：
+scikit-learn
+
