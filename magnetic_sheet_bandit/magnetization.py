@@ -180,6 +180,9 @@ def decode_design_with_strength(params: np.ndarray, config) -> tuple[np.ndarray,
     if config.optimization.parameterization == "fact_planar_passive_hinge_panel":
         return decode_fact_planar_passive_hinge_panel(params, config)
 
+    if config.optimization.parameterization == "articulated_planar_hinge_panel":
+        return decode_articulated_planar_hinge_panel(params, config)
+
     raise ValueError(f"Unknown parameterization: {config.optimization.parameterization}")
 
 
@@ -326,6 +329,70 @@ def decode_fact_planar_passive_hinge_panel(params: np.ndarray, config) -> tuple[
     activity = np.where(roles >= 2, np.maximum(activity, 0.20), activity)
     # Keep material and magnetic actuation distinct: weakly active voxels are
     # treated as passive support material instead of tiny actuators.
+    activity = np.where(activity < 0.08, 0.0, activity)
+
+    theta = _expand_segments(alpha, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
+    strength = _expand_segments(activity, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
+    M_dirs = planar_xz_angle_to_unit(theta)
+    material = _decode_fact_hinge_material(
+        hinge_strength,
+        roles,
+        (config.nx, config.ny, config.nz),
+        config.optimization.material_segment_size,
+        target_edge_y=config.target.edge_y_index,
+    )
+    strength = strength * material
+    return material, M_dirs, strength
+
+
+def decode_articulated_planar_hinge_panel(params: np.ndarray, config) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Decode a target-aware articulated panel/hinge design.
+
+    This parameterization is intentionally stricter than
+    ``fact_planar_passive_hinge_panel``. It first reads the target curve through
+    ``fact_segment_roles``:
+
+      role 1 = straight panel
+      role 2 = transition around a slope change
+      role 3 = hinge candidate at high curvature
+
+    Panels are passive, intact material by default. Active magnetic actuation
+    and compliant notches are concentrated in transition/hinge bands. This
+    encodes a "straight panel + localized bend" mechanism directly in the
+    design grammar instead of adding a target-specific circular-arc penalty.
+    """
+    params = np.asarray(params, dtype=float)
+    segment_shape = _segment_shape((config.nx, config.ny, config.nz), config.optimization.material_segment_size)
+    segment_count = int(np.prod(segment_shape))
+    if params.shape != (3 * segment_count,):
+        raise ValueError(f"articulated_planar_hinge_panel expects {3 * segment_count} params, got {params.shape}.")
+
+    alpha_raw = params[:segment_count].reshape(segment_shape)
+    hinge_raw = params[segment_count : 2 * segment_count].reshape(segment_shape)
+    activity_raw = params[2 * segment_count :].reshape(segment_shape)
+
+    roles, allowed = fact_segment_roles(config, segment_shape)
+    hinge_zone = roles >= 2
+    core_hinge = roles >= 3
+
+    # Magnetization is planar, but it is only physically active where the
+    # target has a slope discontinuity. Panels can carry material without being
+    # active magnetic actuators.
+    alpha = _smooth_segment_field(alpha_raw, roles, config, is_angle=True, lock_prefix=False)
+    if np.any(hinge_zone):
+        raw_alpha = np.unwrap(alpha_raw, axis=0)
+        alpha = np.where(hinge_zone, 0.65 * alpha + 0.35 * raw_alpha, alpha)
+        alpha = (alpha + np.pi) % (2.0 * np.pi) - np.pi
+
+    hinge_strength = _smooth_segment_field(hinge_raw, roles, config, is_angle=False, lock_prefix=False)
+    hinge_strength = np.clip(hinge_strength, 0.0, 1.0) * allowed
+    hinge_strength = np.where(hinge_zone, hinge_strength, 0.0)
+
+    activity = _smooth_segment_field(activity_raw, roles, config, is_angle=False, lock_prefix=False)
+    activity = np.clip(activity, 0.0, 1.0)
+    activity = np.where(roles == 1, 0.0, activity)
+    activity = np.where(roles == 2, 0.45 * activity, activity)
+    activity = np.where(core_hinge, np.maximum(activity, 0.22), activity)
     activity = np.where(activity < 0.08, 0.0, activity)
 
     theta = _expand_segments(alpha, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)

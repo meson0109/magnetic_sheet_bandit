@@ -133,6 +133,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
         "fact_hinge_panel",
         "fact_smooth_hinge_panel",
         "fact_planar_passive_hinge_panel",
+        "articulated_planar_hinge_panel",
     ) and not bounds:
         segment_size = tuple(opt.get("material_segment_size", [3, 5, 1]))
         geom = _get(raw, "geometry")
@@ -146,7 +147,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
             bounds = [(-3.141592653589793, 3.141592653589793)] * segment_count
             bounds += [(0.0, 3.141592653589793)] * segment_count
             bounds += [(0.0, 1.0)] * segment_count
-        elif parameterization == "fact_planar_passive_hinge_panel":
+        elif parameterization in ("fact_planar_passive_hinge_panel", "articulated_planar_hinge_panel"):
             # Planar passive FACT stores x-z magnetization angle, hinge
             # strength, and magnetic activity. Material and magnetization are
             # intentionally separated.
@@ -245,6 +246,7 @@ def _bounds_include_B(bounds: list[tuple[float, float]], parameterization: str) 
         "fact_hinge_panel",
         "fact_smooth_hinge_panel",
         "fact_planar_passive_hinge_panel",
+        "articulated_planar_hinge_panel",
     ):
         return len(bounds) % 3 == 1
     return False

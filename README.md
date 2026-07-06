@@ -393,6 +393,17 @@ target.flat_prefix_fraction = 0.0
 
 此时只固定 `x=0` 位置，不再人为要求前 1/6 长度保持平直。
 
+若 no-protected 版本仍然出现连续圆弧式过弯，而目标更像“直线 panel + 局部折点”，
+应使用更严格的 articulated panel-hinge 语法：
+
+```bash
+./scripts/run_articulated_panel_hinge_mcts_bo.sh
+```
+
+这个版本会先从目标曲线中识别低曲率 panel 和高曲率 hinge。panel 默认是完整的被动材料，
+hinge/transition 区域才允许主动磁化和空洞柔化。这样直角/大角度折弯来自设计语法，而不是
+给圆弧额外加一个专用惩罚权重。
+
 ## 交互式结果 UI
 
 每次保存 best design 时，结果目录会生成：
