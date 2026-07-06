@@ -257,6 +257,22 @@ mcts_bo:
   bandit 负责策略/区域/预算分配，BO 负责连续候选选择。
 ```
 
+## 方法原则: 不把问题退化成权重调参
+
+这个项目后续不应把每一次失败都改写成一个新的 reward 权重。更优先的顺序是：
+
+```text
+1. 先判断失败来自目标设定、边界条件、参数化还是物理机制。
+2. 能用机制语法/参数化表达的约束，不优先写成 reward penalty。
+3. reward 主要用于评价候选优劣，不承担所有物理先验。
+4. 对不同目标形状尽量复用同一套机制设定，而不是重调一组权重。
+```
+
+例如，如果希望片材表现为“panel 区域整体转动、hinge 区域集中折弯”，优先在设计表示里
+定义 `panel/transition/hinge` 的自由度和可变范围，而不是给某个三角波单独加一个
+“别乱弯”的临时惩罚项。只有连通性、材料体积分数、过大应变这类通用物理限制，才适合
+进入 feasibility check 或 reward 项。
+
 ## 新增: FACT / hinge-panel 机制引导版本
 
 早期 CPPN 或 segmented hinge 表示虽然能搜索到形状，但空洞分布缺少明确物理语义：
@@ -360,6 +376,22 @@ hinge 强度 / hole ratio
 连续/平滑磁化方向
 外磁场强度 B_magnitude
 ```
+
+如果实验目标是单纯 triangle wave，而不是“先平直一段再进入 triangle wave”，应使用
+无 protected 前缀的配置：
+
+```bash
+./scripts/run_no_protected_planar_passive_mcts_bo.sh
+```
+
+对应目标设置为：
+
+```text
+target.kind = triangle_wave
+target.flat_prefix_fraction = 0.0
+```
+
+此时只固定 `x=0` 位置，不再人为要求前 1/6 长度保持平直。
 
 ## 交互式结果 UI
 
