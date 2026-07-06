@@ -8,7 +8,7 @@ export MAGNETIC_SHEET_RUN_SCRIPT="scripts/run_articulated_panel_hinge_mcts_bo.sh
   --config configs/triangle_wave_articulated_panel_hinge.json \
   --backend voxelyze \
   --method mcts_bo \
-  --iterations 120 \
+  --iterations 250 \
   --init-samples 12 \
   --candidate-count 96 \
   --oracle-batch-size 1 \

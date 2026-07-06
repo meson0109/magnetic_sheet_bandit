@@ -400,9 +400,10 @@ target.flat_prefix_fraction = 0.0
 ./scripts/run_articulated_panel_hinge_mcts_bo.sh
 ```
 
-这个版本会先从目标曲线中识别低曲率 panel 和高曲率 hinge。panel 默认是完整的被动材料，
-hinge/transition 区域才允许主动磁化和空洞柔化。这样直角/大角度折弯来自设计语法，而不是
-给圆弧额外加一个专用惩罚权重。
+这个版本会先从目标曲线中识别低曲率 panel 和高曲率 hinge，但这些角色只是先验，不是固定标签。
+每个 segment 会在搜索中学习自己更像 `panel / transition / hinge`。学成 panel 的区域默认是完整的
+被动材料；学成 transition/hinge 的区域才允许主动磁化和空洞柔化。这样直角/大角度折弯来自
+可学习的机制语法，而不是给圆弧额外加一个专用惩罚权重。
 
 ## 交互式结果 UI
 

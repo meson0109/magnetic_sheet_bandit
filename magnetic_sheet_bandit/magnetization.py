@@ -356,10 +356,10 @@ def decode_articulated_planar_hinge_panel(params: np.ndarray, config) -> tuple[n
       role 2 = transition around a slope change
       role 3 = hinge candidate at high curvature
 
-    Panels are passive, intact material by default. Active magnetic actuation
-    and compliant notches are concentrated in transition/hinge bands. This
-    encodes a "straight panel + localized bend" mechanism directly in the
-    design grammar instead of adding a target-specific circular-arc penalty.
+    Target curvature gives only a prior over panel/transition/hinge roles.
+    The search variables can move segments between these roles through the
+    hinge block. This turns "where should the hinge be?" into a learnable
+    mechanism variable instead of a fixed label or a reward penalty.
     """
     params = np.asarray(params, dtype=float)
     segment_shape = _segment_shape((config.nx, config.ny, config.nz), config.optimization.material_segment_size)
@@ -371,9 +371,9 @@ def decode_articulated_planar_hinge_panel(params: np.ndarray, config) -> tuple[n
     hinge_raw = params[segment_count : 2 * segment_count].reshape(segment_shape)
     activity_raw = params[2 * segment_count :].reshape(segment_shape)
 
-    roles, allowed = fact_segment_roles(config, segment_shape)
-    hinge_zone = roles >= 2
-    core_hinge = roles >= 3
+    roles, allowed, role_probs = learned_articulated_segment_roles(params, config, segment_shape)
+    hinge_zone = role_probs[..., 1] + role_probs[..., 2] > 0.45
+    core_hinge = role_probs[..., 2] > 0.45
 
     # Magnetization is planar, but it is only physically active where the
     # target has a slope discontinuity. Panels can carry material without being
@@ -381,18 +381,24 @@ def decode_articulated_planar_hinge_panel(params: np.ndarray, config) -> tuple[n
     alpha = _smooth_segment_field(alpha_raw, roles, config, is_angle=True, lock_prefix=False)
     if np.any(hinge_zone):
         raw_alpha = np.unwrap(alpha_raw, axis=0)
-        alpha = np.where(hinge_zone, 0.65 * alpha + 0.35 * raw_alpha, alpha)
+        hinge_weight = role_probs[..., 2]
+        transition_weight = role_probs[..., 1]
+        local_weight = np.clip(0.15 + 0.45 * hinge_weight + 0.25 * transition_weight, 0.0, 0.75)
+        alpha = (1.0 - local_weight) * alpha + local_weight * raw_alpha
         alpha = (alpha + np.pi) % (2.0 * np.pi) - np.pi
 
     hinge_strength = _smooth_segment_field(hinge_raw, roles, config, is_angle=False, lock_prefix=False)
     hinge_strength = np.clip(hinge_strength, 0.0, 1.0) * allowed
-    hinge_strength = np.where(hinge_zone, hinge_strength, 0.0)
+    hinge_strength = hinge_strength * np.clip(role_probs[..., 1] + role_probs[..., 2], 0.0, 1.0)
 
     activity = _smooth_segment_field(activity_raw, roles, config, is_angle=False, lock_prefix=False)
     activity = np.clip(activity, 0.0, 1.0)
+    panel_weight = role_probs[..., 0]
+    transition_weight = role_probs[..., 1]
+    hinge_weight = role_probs[..., 2]
+    activity = activity * (0.35 * transition_weight + hinge_weight)
     activity = np.where(roles == 1, 0.0, activity)
-    activity = np.where(roles == 2, 0.45 * activity, activity)
-    activity = np.where(core_hinge, np.maximum(activity, 0.22), activity)
+    activity = np.where(core_hinge, np.maximum(activity, 0.22 * hinge_weight), activity)
     activity = np.where(activity < 0.08, 0.0, activity)
 
     theta = _expand_segments(alpha, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
@@ -407,6 +413,45 @@ def decode_articulated_planar_hinge_panel(params: np.ndarray, config) -> tuple[n
     )
     strength = strength * material
     return material, M_dirs, strength
+
+
+def learned_articulated_segment_roles(
+    params: np.ndarray,
+    config,
+    segment_shape: tuple[int, int, int],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return learned roles, notch limits, and role probabilities.
+
+    The target geometry initializes a role prior through curvature. The hinge
+    parameter block then shifts each segment toward or away from hinge-like
+    behavior. This keeps the target-aware prior but lets simulation feedback
+    move a region from panel to hinge/transition, or back again.
+    """
+    params = np.asarray(params, dtype=float)
+    segment_count = int(np.prod(segment_shape))
+    if params.size < 3 * segment_count:
+        roles, allowed = fact_segment_roles(config, segment_shape)
+        probs = np.zeros(segment_shape + (3,), dtype=float)
+        probs[..., 0] = roles <= 1
+        probs[..., 1] = roles == 2
+        probs[..., 2] = roles >= 3
+        return roles, allowed, probs
+
+    hinge_raw = params[segment_count : 2 * segment_count].reshape(segment_shape)
+    prior = _target_curvature_segments(config, segment_shape)
+    learned = _smooth_along_x(np.clip(hinge_raw, 0.0, 1.0), passes=2)
+
+    role_score = np.clip(0.55 * prior + 0.45 * learned, 0.0, 1.0)
+    p_hinge = _sigmoid(8.0 * (role_score - 0.58))
+    p_not_panel = _sigmoid(8.0 * (role_score - 0.24))
+    p_transition = np.clip(p_not_panel - p_hinge, 0.0, 1.0)
+    p_panel = np.clip(1.0 - p_transition - p_hinge, 0.0, 1.0)
+    probs = np.stack([p_panel, p_transition, p_hinge], axis=-1)
+    probs = probs / np.maximum(np.sum(probs, axis=-1, keepdims=True), 1e-12)
+
+    roles = np.argmax(probs, axis=-1) + 1
+    allowed = 0.02 * probs[..., 0] + 0.25 * probs[..., 1] + 0.65 * probs[..., 2]
+    return roles.astype(int), allowed, probs
 
 
 def fact_segment_roles(config, segment_shape: tuple[int, int, int]) -> tuple[np.ndarray, np.ndarray]:
@@ -449,6 +494,27 @@ def fact_segment_roles(config, segment_shape: tuple[int, int, int]) -> tuple[np.
         roles[seg_x, :, :] = role
         allowed[seg_x, :, :] = upper
     return roles, allowed
+
+
+def _target_curvature_segments(config, segment_shape: tuple[int, int, int]) -> np.ndarray:
+    target_z = _target_z_for_fact(config)
+    curvature = np.zeros_like(target_z, dtype=float)
+    if target_z.size >= 3:
+        curvature[1:-1] = np.abs(target_z[:-2] - 2.0 * target_z[1:-1] + target_z[2:])
+        curvature[0] = curvature[1]
+        curvature[-1] = curvature[-2]
+    curvature = _smooth_1d(curvature, passes=2)
+    max_curv = float(np.max(curvature)) if curvature.size else 0.0
+    if max_curv > 1e-12:
+        curvature = curvature / max_curv
+
+    sx, _sy, _sz = config.optimization.material_segment_size
+    prior = np.zeros(segment_shape, dtype=float)
+    for seg_x in range(segment_shape[0]):
+        x0 = seg_x * sx
+        x1 = min((seg_x + 1) * sx, config.nx)
+        prior[seg_x, :, :] = float(np.max(curvature[x0:x1])) if x1 > x0 else 0.0
+    return prior
 
 
 def _smooth_segment_field(
@@ -528,6 +594,11 @@ def _smooth_1d(values: np.ndarray, passes: int = 1) -> np.ndarray:
         padded = np.pad(out, (1, 1), mode="edge")
         out = 0.25 * padded[:-2] + 0.5 * padded[1:-1] + 0.25 * padded[2:]
     return out
+
+
+def _sigmoid(values: np.ndarray) -> np.ndarray:
+    values = np.asarray(values, dtype=float)
+    return 1.0 / (1.0 + np.exp(-np.clip(values, -60.0, 60.0)))
 
 
 def _smooth_along_x(values: np.ndarray, passes: int = 1) -> np.ndarray:
