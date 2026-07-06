@@ -1,0 +1,92 @@
+# References
+
+本文件用于记录 `magnetic_sheet_bandit` 项目中已经参考或计划参考的文献。格式先采用常见的编号制参考文献格式，后续写论文时可以再按目标期刊格式调整。
+
+## Magnetic Soft Materials and Project Motivation
+
+[1] T. Wei, R. Zhao, L. Fang, Z. Li, M. Yang, Z. Zhan, U. K. Cheang, and C. Hu, “Encoded Magnetization for Programmable Soft Miniature Machines by Covalent Assembly of Modularly Coupled Microgels,” *Advanced Functional Materials*, 2023, Art. no. 2311908. doi: 10.1002/adfm.202311908.  
+Link: https://doi.org/10.1002/adfm.202311908
+
+> 本项目的实验动机来源之一：SA-NHS/CS 模块化微凝胶、离散磁编码、可编程磁软机器。
+
+[2] A. C. Karacakol, Y. Alapan, S. O. Demir, and M. Sitti, “Data-driven design of shape-programmable magnetic soft materials,” *Nature Communications*, vol. 16, Art. no. 2946, 2025. doi: 10.1038/s41467-025-58091-z.  
+Link: https://doi.org/10.1038/s41467-025-58091-z
+
+> 原始 data-driven 磁软材料设计论文。本项目参考其 Voxelyze 仿真流程、CPPN/MAP-Elites/NN 逆向设计思路，并尝试发展新的 MCTS-Bandit + BO 框架。
+
+## Bandit, MCTS, and Bayesian Optimization
+
+[3] P. Auer, N. Cesa-Bianchi, and P. Fischer, “Finite-time Analysis of the Multiarmed Bandit Problem,” *Machine Learning*, vol. 47, pp. 235-256, 2002.  
+Link: https://doi.org/10.1023/A:1013689704352
+
+> UCB / multi-armed bandit 的经典理论基础，用于解释 exploration-exploitation。
+
+[4] L. Kocsis and C. Szepesvari, “Bandit Based Monte-Carlo Planning,” in *Machine Learning: ECML 2006*, Lecture Notes in Computer Science, vol. 4212, pp. 282-293, Springer, 2006.  
+Link: https://doi.org/10.1007/11871842_29
+
+> UCT / MCTS-UCB 的经典来源。本项目中 MCTS 树每层用 UCB 选择 region/operator。
+
+[5] D. R. Jones, M. Schonlau, and W. J. Welch, “Efficient Global Optimization of Expensive Black-Box Functions,” *Journal of Global Optimization*, vol. 13, pp. 455-492, 1998.  
+Link: https://doi.org/10.1023/A:1008306431147
+
+> Bayesian Optimization / Efficient Global Optimization 的经典文献，用于昂贵黑箱函数优化。
+
+[6] B. Shahriari, K. Swersky, Z. Wang, R. P. Adams, and N. de Freitas, “Taking the Human Out of the Loop: A Review of Bayesian Optimization,” *Proceedings of the IEEE*, vol. 104, no. 1, pp. 148-175, 2016.  
+Link: https://doi.org/10.1109/JPROC.2015.2494218
+
+> BO 综述文献，适合在方法背景中说明 BO 为什么适用于昂贵仿真和主动实验选择。
+
+[7] W. Xu, Y. Jiang, B. Svetozarevic, and C. N. Jones, “Constrained Efficient Global Optimization of Expensive Black-box Functions,” arXiv:2211.00162, 2022.  
+Link: https://arxiv.org/abs/2211.00162
+
+> 后续可参考其 constrained BO 思路，将结构连通性、功能区平直约束、最大应变等作为昂贵约束纳入优化。
+
+## Topology Optimization, Compliant Mechanisms, and Mechanism-Guided Design
+
+[8] M. P. Bendsoe and O. Sigmund, *Topology Optimization: Theory, Methods, and Applications*. Berlin, Germany: Springer, 2003.  
+Link: https://doi.org/10.1007/978-3-662-05086-6
+
+> 拓扑优化基础参考。用于支撑“材料分布/空洞拓扑不应完全自由随机，而应受物理约束”的方法论。
+
+[9] L. R. Alacoque, A. Bhattacharyya, and K. A. James, “Compliant Mechanism Synthesis Using Nonlinear Elastic Topology Optimization with Variable Boundary Conditions,” arXiv:2308.10858, 2023.  
+Link: https://arxiv.org/abs/2308.10858
+
+> 柔顺机构拓扑优化参考。对本项目的启发是：目标变形可以理解为 panel + hinge 机构，而不是无语义的自由孔洞分布。
+
+[10] Y. Xie, J. Pinskier, L. Liow, D. Howard, and F. Iida, “A ‘MAP’ to Find High-performing Soft Robot Designs: Traversing Complex Design Spaces Using MAP-Elites and Topology Optimization,” arXiv:2407.07591, 2024.  
+Link: https://arxiv.org/abs/2407.07591
+
+> 将 MAP-Elites 与 topology optimization 结合，并通过可变 void regions 探索软机器人设计空间。可参考其“参数化 void region”思想，替代体素级随机空洞。
+
+## Interpretable Inverse Design and Metamaterials
+
+[11] W. Chen, R. Sun, D. Lee, C. M. Portela, and W. Chen, “Generative Inverse Design of Metamaterials with Functional Responses by Interpretable Learning,” arXiv:2401.00003, 2023.  
+Link: https://arxiv.org/abs/2401.00003
+
+> RIGID: random-forest-based interpretable generative inverse design。对本项目启发是：可以用可解释 surrogate 分析 hinge 位置、hole ratio、B magnitude 等变量对形变的影响。
+
+[12] S. Hong, K. Kim, W. Jung, W. Kim, N. Kim, and H. Lee, “Inverse Design of Mechanical Metamaterials Using a Point-Cloud-Based Deep Generative Model,” arXiv:2411.19681, 2024.  
+Link: https://arxiv.org/abs/2411.19681
+
+> 机械超材料点云生成式逆向设计参考。对本项目启发是：可以从单一 best design 走向机制族/设计簇分析，例如 one-hinge、two-hinge、distributed-bending 等。
+
+## Notes for This Project
+
+当前 `magnetic_sheet_bandit` 更需要补强的不是单纯搜索能力，而是设计空间的物理语法。后续建议重点参考 [8]-[10] 的拓扑优化/柔顺机构思想，把自由空洞搜索改成：
+
+```text
+目标曲率分析
+-> panel / hinge 功能区定义
+-> MCTS-UCB 选择机制模板和区域
+-> BO 优化 hinge 位置、宽度、hole ratio、磁化方向和 B magnitude
+-> Voxelyze 真实验证
+```
+
+这样更容易解释：
+
+```text
+为什么弯折处出现空洞
+为什么平直区保持完整
+为什么某些区域磁化方向突变
+为什么某个外磁场强度更合适
+```

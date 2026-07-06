@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from collections.abc import Iterable
+import json
 
 import numpy as np
 
@@ -95,6 +96,279 @@ def render_views(
         fig.tight_layout()
         fig.savefig(output_dir / f"{prefix}_{view_name}.png", dpi=220)
         plt.close(fig)
+
+
+def render_interactive_viewer(result: dict, output_path: str | Path, title: str = "Magnetic sheet viewer") -> None:
+    """Write a self-contained browser viewer for the best design.
+
+    The viewer intentionally uses plain JavaScript/canvas so it can be opened
+    again later without a Python server or external CDN.
+    """
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = _viewer_payload(result, title)
+    html = _viewer_html(json.dumps(payload, ensure_ascii=False))
+    output_path.write_text(html, encoding="utf-8")
+
+
+def _viewer_payload(result: dict, title: str) -> dict:
+    material = np.asarray(result["material"], dtype=int)
+    initial = np.asarray(result["initial_positions"], dtype=float)
+    final = np.asarray(result["final_positions"], dtype=float)
+    target = np.asarray(result.get("target_positions"), dtype=float)
+    M_dirs = np.asarray(result["magnetization_vectors"], dtype=float)
+    config = result["config"]
+    segment_size = tuple(config["optimization"].get("material_segment_size", [material.shape[0], material.shape[1], material.shape[2]]))
+    segment_shape = tuple((size + step - 1) // step for size, step in zip(material.shape, segment_size))
+
+    roles, role_names = _fact_roles_for_viewer(result, segment_shape)
+    voxels = []
+    arrow_acc: dict[int, dict[str, np.ndarray | int]] = {}
+    for x in range(material.shape[0]):
+        for y in range(material.shape[1]):
+            for z in range(material.shape[2]):
+                seg_xyz = tuple(
+                    min(index // step, segment_shape[axis] - 1)
+                    for axis, (index, step) in enumerate(zip((x, y, z), segment_size))
+                )
+                segment_id = int(np.ravel_multi_index(seg_xyz, segment_shape))
+                role = int(roles[seg_xyz])
+                is_material = int(material[x, y, z]) > 0
+                point = final[x, y, z] if is_material else initial[x, y, z]
+                mx, my, mz = M_dirs[x, y, z]
+                voxels.append(
+                    {
+                        "x": float(point[0]),
+                        "y": float(point[1]),
+                        "z": float(point[2]),
+                        "ix": int(x),
+                        "iy": int(y),
+                        "iz": int(z),
+                        "material": bool(is_material),
+                        "segment": segment_id,
+                        "role": role,
+                        "mx": float(mx),
+                        "my": float(my),
+                        "mz": float(mz),
+                    }
+                )
+                if is_material:
+                    acc = arrow_acc.setdefault(
+                        segment_id,
+                        {"count": 0, "pos": np.zeros(3, dtype=float), "vec": np.zeros(3, dtype=float), "role": role},
+                    )
+                    acc["count"] = int(acc["count"]) + 1
+                    acc["pos"] = np.asarray(acc["pos"]) + final[x, y, z]
+                    acc["vec"] = np.asarray(acc["vec"]) + M_dirs[x, y, z]
+
+    arrows = []
+    for segment_id, acc in arrow_acc.items():
+        count = int(acc["count"])
+        if count <= 0:
+            continue
+        pos = np.asarray(acc["pos"], dtype=float) / count
+        vec = np.asarray(acc["vec"], dtype=float) / count
+        norm = float(np.linalg.norm(vec))
+        if norm <= 1e-12:
+            continue
+        vec = vec / norm
+        arrows.append(
+            {
+                "x": float(pos[0]),
+                "y": float(pos[1]),
+                "z": float(pos[2]),
+                "mx": float(vec[0]),
+                "my": float(vec[1]),
+                "mz": float(vec[2]),
+                "segment": int(segment_id),
+                "role": int(acc["role"]),
+                "count": count,
+            }
+        )
+
+    active_target = target[material > 0] if target.size else np.zeros((0, 3))
+    return {
+        "title": title,
+        "reward": float(result["reward"]),
+        "shape_error": float(result["shape_error"]),
+        "B_magnitude": float(result.get("B_magnitude", result["config"]["magnetics"]["B"][2])),
+        "parameterization": config["optimization"]["parameterization"],
+        "role_names": role_names,
+        "voxels": voxels,
+        "arrows": arrows,
+        "target": [[float(v) for v in row] for row in active_target.reshape((-1, 3))],
+    }
+
+
+def _fact_roles_for_viewer(result: dict, segment_shape: tuple[int, int, int]) -> tuple[np.ndarray, dict[str, str]]:
+    config = result["config"]
+    if config["optimization"].get("parameterization") == "fact_hinge_panel":
+        from .config import ExperimentConfig, GeometryConfig, BoundaryConfig, MaterialConfig, MagneticsConfig, TargetConfig, RewardConfig, OptimizationConfig
+        from .magnetization import fact_segment_roles
+
+        cfg = ExperimentConfig(
+            geometry=GeometryConfig(**config["geometry"]),
+            boundary=BoundaryConfig(**config["boundary"]),
+            material=MaterialConfig(**config["material"]),
+            magnetics=MagneticsConfig(**config["magnetics"]),
+            target=TargetConfig(**config["target"]),
+            reward=RewardConfig(**config["reward"]),
+            optimization=OptimizationConfig(**config["optimization"]),
+        )
+        roles, _allowed = fact_segment_roles(cfg, segment_shape)
+    else:
+        roles = np.ones(segment_shape, dtype=int)
+        params = np.asarray(result.get("design_params", result.get("params", [])), dtype=float)
+        segment_count = int(np.prod(segment_shape))
+        if params.size >= 3 * segment_count:
+            holes = params[2 * segment_count : 3 * segment_count].reshape(segment_shape)
+            roles = np.where(holes > 0.12, 3, 1)
+    return roles, {"0": "protected panel", "1": "panel", "2": "transition", "3": "hinge"}
+
+
+def _viewer_html(payload_json: str) -> str:
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Magnetic Sheet Viewer</title>
+  <style>
+    body {{ margin: 0; font-family: Arial, sans-serif; background: #f7f7f4; color: #202124; }}
+    header {{ padding: 14px 18px; border-bottom: 1px solid #ddd; background: white; }}
+    h1 {{ margin: 0 0 6px; font-size: 18px; }}
+    .meta {{ font-size: 13px; color: #555; display: flex; gap: 18px; flex-wrap: wrap; }}
+    #toolbar {{ padding: 10px 18px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; background: #fff; border-bottom: 1px solid #ddd; }}
+    button {{ padding: 7px 10px; border: 1px solid #bbb; background: #fff; border-radius: 6px; cursor: pointer; }}
+    button.active {{ background: #174ea6; color: white; border-color: #174ea6; }}
+    label {{ font-size: 13px; }}
+    canvas {{ display: block; width: 100vw; height: calc(100vh - 116px); background: #fbfbf8; }}
+    .legend {{ display: flex; gap: 10px; align-items: center; font-size: 13px; flex-wrap: wrap; }}
+    .chip {{ display: inline-flex; gap: 5px; align-items: center; }}
+    .swatch {{ width: 11px; height: 11px; border-radius: 2px; display: inline-block; border: 1px solid rgba(0,0,0,.18); }}
+  </style>
+</head>
+<body>
+  <header>
+    <h1 id="title"></h1>
+    <div class="meta" id="meta"></div>
+  </header>
+  <div id="toolbar">
+    <button id="toggleArrows" class="active">显示磁化箭头</button>
+    <button id="toggleTarget" class="active">显示目标点</button>
+    <button id="resetView">重置视角</button>
+    <label>绕 z 轴旋转 <input id="yaw" type="range" min="-180" max="180" value="-45"></label>
+    <label>俯仰 <input id="pitch" type="range" min="-80" max="80" value="25"></label>
+    <div class="legend" id="legend"></div>
+  </div>
+  <canvas id="view"></canvas>
+  <script>
+    const DATA = {payload_json};
+    const colors = {{0:"#3b5bdb",1:"#4f9d69",2:"#f2a93b",3:"#d9480f",hole:"#b9b9b9",target:"#c7254e",arrow:"#111827"}};
+    const canvas = document.getElementById("view");
+    const ctx = canvas.getContext("2d");
+    let showArrows = true, showTarget = true;
+    let yaw = -45 * Math.PI / 180, pitch = 25 * Math.PI / 180;
+    let dragging = false, lastX = 0, lastY = 0;
+
+    document.getElementById("title").textContent = DATA.title;
+    document.getElementById("meta").innerHTML =
+      `<span>parameterization: ${{DATA.parameterization}}</span><span>shape_error: ${{DATA.shape_error.toFixed(6)}}</span><span>B: ${{DATA.B_magnitude.toFixed(5)}} T</span><span>arrows: ${{DATA.arrows.length}}</span>`;
+    document.getElementById("legend").innerHTML =
+      `<span class="chip"><span class="swatch" style="background:${{colors[0]}}"></span>protected</span>
+       <span class="chip"><span class="swatch" style="background:${{colors[1]}}"></span>panel</span>
+       <span class="chip"><span class="swatch" style="background:${{colors[2]}}"></span>transition</span>
+       <span class="chip"><span class="swatch" style="background:${{colors[3]}}"></span>hinge</span>
+       <span class="chip"><span class="swatch" style="background:${{colors.hole}}"></span>hole</span>`;
+
+    function resize() {{
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.floor(canvas.clientWidth * dpr);
+      canvas.height = Math.floor(canvas.clientHeight * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      draw();
+    }}
+    window.addEventListener("resize", resize);
+
+    function rotate(p) {{
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      let x = p.x * cy - p.y * sy;
+      let y = p.x * sy + p.y * cy;
+      let z = p.z;
+      let yy = y * cp - z * sp;
+      let zz = y * sp + z * cp;
+      return {{x, y: yy, z: zz}};
+    }}
+
+    const allPoints = DATA.voxels.map(v => ({{x:v.x,y:v.y,z:v.z}})).concat(DATA.target.map(p => ({{x:p[0],y:p[1],z:p[2]}})));
+    const center = allPoints.reduce((a,p)=>({{x:a.x+p.x,y:a.y+p.y,z:a.z+p.z}}), {{x:0,y:0,z:0}});
+    center.x /= allPoints.length; center.y /= allPoints.length; center.z /= allPoints.length;
+    const radius = Math.max(...allPoints.map(p => Math.hypot(p.x-center.x,p.y-center.y,p.z-center.z)), 1e-9);
+
+    function project(p) {{
+      const q = rotate({{x:p.x-center.x, y:p.y-center.y, z:p.z-center.z}});
+      const scale = 0.42 * Math.min(canvas.clientWidth, canvas.clientHeight) / radius;
+      return {{x: canvas.clientWidth/2 + q.x*scale, y: canvas.clientHeight/2 - q.y*scale, z:q.z, scale}};
+    }}
+
+    function drawArrow(from, vec, len) {{
+      const a = project(from);
+      const to = {{x: from.x + vec.mx*len, y: from.y + vec.my*len, z: from.z + vec.mz*len}};
+      const b = project(to);
+      ctx.strokeStyle = colors.arrow; ctx.fillStyle = colors.arrow; ctx.lineWidth = 1.7;
+      ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+      const ang = Math.atan2(b.y-a.y,b.x-a.x);
+      ctx.beginPath();
+      ctx.moveTo(b.x,b.y);
+      ctx.lineTo(b.x-8*Math.cos(ang-0.45), b.y-8*Math.sin(ang-0.45));
+      ctx.lineTo(b.x-8*Math.cos(ang+0.45), b.y-8*Math.sin(ang+0.45));
+      ctx.closePath(); ctx.fill();
+    }}
+
+    function draw() {{
+      ctx.clearRect(0,0,canvas.clientWidth,canvas.clientHeight);
+      const items = DATA.voxels.map(v => ({{kind:"voxel", data:v, p:project(v)}}));
+      if (showTarget) DATA.target.forEach(p => items.push({{kind:"target", data:p, p:project({{x:p[0],y:p[1],z:p[2]}})}}));
+      items.sort((a,b)=>a.p.z-b.p.z);
+      for (const item of items) {{
+        if (item.kind === "target") {{
+          ctx.fillStyle = colors.target; ctx.globalAlpha = 0.38;
+          ctx.beginPath(); ctx.arc(item.p.x,item.p.y,4,0,Math.PI*2); ctx.fill(); ctx.globalAlpha = 1;
+          continue;
+        }}
+        const v = item.data;
+        ctx.fillStyle = v.material ? colors[v.role] : colors.hole;
+        ctx.globalAlpha = v.material ? 0.92 : 0.28;
+        ctx.beginPath(); ctx.arc(item.p.x,item.p.y,v.material?5:3,0,Math.PI*2); ctx.fill();
+        ctx.globalAlpha = 1;
+      }}
+      if (showArrows) {{
+        const len = radius * 0.095;
+        DATA.arrows.forEach(a => drawArrow({{x:a.x,y:a.y,z:a.z}}, a, len));
+      }}
+    }}
+
+    document.getElementById("toggleArrows").onclick = (e) => {{ showArrows = !showArrows; e.target.classList.toggle("active", showArrows); draw(); }};
+    document.getElementById("toggleTarget").onclick = (e) => {{ showTarget = !showTarget; e.target.classList.toggle("active", showTarget); draw(); }};
+    document.getElementById("resetView").onclick = () => {{ yaw=-45*Math.PI/180; pitch=25*Math.PI/180; document.getElementById("yaw").value=-45; document.getElementById("pitch").value=25; draw(); }};
+    document.getElementById("yaw").oninput = (e) => {{ yaw = Number(e.target.value)*Math.PI/180; draw(); }};
+    document.getElementById("pitch").oninput = (e) => {{ pitch = Number(e.target.value)*Math.PI/180; draw(); }};
+    canvas.onmousedown = (e) => {{ dragging=true; lastX=e.clientX; lastY=e.clientY; }};
+    window.onmouseup = () => dragging=false;
+    window.onmousemove = (e) => {{
+      if (!dragging) return;
+      yaw += (e.clientX-lastX)*0.01; pitch += (e.clientY-lastY)*0.01;
+      pitch = Math.max(-1.35, Math.min(1.35, pitch));
+      lastX=e.clientX; lastY=e.clientY;
+      document.getElementById("yaw").value = Math.round(yaw*180/Math.PI);
+      document.getElementById("pitch").value = Math.round(pitch*180/Math.PI);
+      draw();
+    }};
+    resize();
+  </script>
+</body>
+</html>"""
 
 
 def _set_axes_equal(ax, points: np.ndarray) -> None:

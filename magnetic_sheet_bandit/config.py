@@ -126,7 +126,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
         bounds = [(-weight_bound, weight_bound)] * morphology_params
         bounds += [(-1.0, 1.0)] * segment_count
         bounds += [(0.0, 3.141592653589793)] * segment_count
-    if parameterization in ("segmented_2d", "segmented_2d_hinge", "segmented_2d_hinge_guided") and not bounds:
+    if parameterization in ("segmented_2d", "segmented_2d_hinge", "segmented_2d_hinge_guided", "fact_hinge_panel") and not bounds:
         segment_size = tuple(opt.get("material_segment_size", [3, 5, 1]))
         geom = _get(raw, "geometry")
         segment_count = 1
@@ -139,9 +139,37 @@ def load_config(path: str | Path) -> ExperimentConfig:
         bounds += [(0.0, 3.141592653589793)] * segment_count
         if parameterization == "segmented_2d_hinge":
             bounds += [(0.0, 0.6)] * segment_count
-        if parameterization == "segmented_2d_hinge_guided":
+        if parameterization in ("segmented_2d_hinge_guided", "fact_hinge_panel"):
             target = _get(raw, "target")
-            hole_bounds = _guided_hole_bounds(
+            if parameterization == "fact_hinge_panel":
+                hole_bounds = _fact_hinge_hole_bounds(
+                    kind=target.get("kind", "triangle_wave"),
+                    nx=int(geom.get("nx", 15)),
+                    nz=int(geom.get("nz", 1)),
+                    segment_size=segment_size,
+                    amplitude=float(target.get("amplitude", 1.0)),
+                    periods=int(target.get("periods", 1)),
+                    phase=float(target.get("phase", 0.0)),
+                    flat_prefix_fraction=float(target.get("flat_prefix_fraction", 0.0)),
+                )
+            else:
+                hole_bounds = _guided_hole_bounds(
+                    kind=target.get("kind", "triangle_wave"),
+                    nx=int(geom.get("nx", 15)),
+                    nz=int(geom.get("nz", 1)),
+                    segment_size=segment_size,
+                    amplitude=float(target.get("amplitude", 1.0)),
+                    periods=int(target.get("periods", 1)),
+                    phase=float(target.get("phase", 0.0)),
+                    flat_prefix_fraction=float(target.get("flat_prefix_fraction", 0.0)),
+                )
+            bounds += [(0.0, upper) for upper in hole_bounds]
+
+    if parameterization == "fact_hinge_panel" and not bounds:
+        target = _get(raw, "target")
+        geom = _get(raw, "geometry")
+        segment_size = tuple(opt.get("material_segment_size", [1, 5, 1]))
+        hole_bounds = _fact_hinge_hole_bounds(
                 kind=target.get("kind", "triangle_wave"),
                 nx=int(geom.get("nx", 15)),
                 nz=int(geom.get("nz", 1)),
@@ -151,7 +179,10 @@ def load_config(path: str | Path) -> ExperimentConfig:
                 phase=float(target.get("phase", 0.0)),
                 flat_prefix_fraction=float(target.get("flat_prefix_fraction", 0.0)),
             )
-            bounds += [(0.0, upper) for upper in hole_bounds]
+        segment_count = len(hole_bounds)
+        bounds = [(-1.0, 1.0)] * segment_count
+        bounds += [(0.0, 3.141592653589793)] * segment_count
+        bounds += [(0.0, upper) for upper in hole_bounds]
 
     optimize_B_magnitude = bool(opt.get("optimize_B_magnitude", False))
     B_magnitude_bounds = tuple(opt.get("B_magnitude_bounds", [0.03, 0.09]))
@@ -188,7 +219,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
 def _bounds_include_B(bounds: list[tuple[float, float]], parameterization: str) -> bool:
     if not bounds:
         return False
-    if parameterization in ("segmented_2d", "segmented_2d_hinge", "segmented_2d_hinge_guided"):
+    if parameterization in ("segmented_2d", "segmented_2d_hinge", "segmented_2d_hinge_guided", "fact_hinge_panel"):
         return len(bounds) % 3 == 1
     return False
 
@@ -233,6 +264,54 @@ def _guided_hole_bounds(
         if seg_x >= max(segment_x - 2, 0):
             upper = min(upper, 0.25)
         bounds_x.append(float(min(max(upper, 0.08), 0.6)))
+
+    return [value for value in bounds_x for _ in range(segment_z)]
+
+
+def _fact_hinge_hole_bounds(
+    kind: str,
+    nx: int,
+    nz: int,
+    segment_size: tuple[int, int, int],
+    amplitude: float,
+    periods: int,
+    phase: float,
+    flat_prefix_fraction: float,
+) -> list[float]:
+    """FACT-style prior: holes are mostly allowed only near target curvature peaks."""
+    target_z = _target_z_for_guidance(kind, nx, amplitude, periods, phase, flat_prefix_fraction)
+    curvature = np_abs_second_difference(target_z)
+    sx, _sy, sz = segment_size
+    segment_x = (nx + sx - 1) // sx
+    segment_z = (nz + sz - 1) // sz
+    flat_limit = int(round(nx * min(max(flat_prefix_fraction, 0.0), 0.8)))
+
+    scores = []
+    for seg_x in range(segment_x):
+        x0 = seg_x * sx
+        x1 = min((seg_x + 1) * sx, nx)
+        scores.append(float(np_max(curvature[x0:x1])))
+
+    max_score = max(scores) if scores else 0.0
+    if max_score <= 1e-12:
+        normalized = [0.0 for _ in scores]
+    else:
+        normalized = [score / max_score for score in scores]
+
+    bounds_x = []
+    for seg_x, score in enumerate(normalized):
+        x_center = seg_x * sx + 0.5 * sx
+        in_prefix = x_center < flat_limit
+        # Panels should remain almost intact; hinge candidates get real freedom.
+        if in_prefix:
+            upper = 0.0
+        elif score >= 0.45:
+            upper = 0.6
+        elif score >= 0.15:
+            upper = 0.25
+        else:
+            upper = 0.04
+        bounds_x.append(float(upper))
 
     return [value for value in bounds_x for _ in range(segment_z)]
 

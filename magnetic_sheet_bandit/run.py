@@ -126,6 +126,9 @@ def main() -> int:
         )
 
     print(f"Done. Results are in {results_dir}", flush=True)
+    viewer_path = results_dir / "best_viewer.html"
+    if viewer_path.exists():
+        print(f"Interactive viewer: {viewer_path}", flush=True)
     return 0
 
 

@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-from .visualization import make_target_positions, render_views
+from .visualization import make_target_positions, render_interactive_viewer, render_views
 
 
 def sample_uniform(bounds: list[tuple[float, float]], rng: np.random.Generator, n: int = 1) -> np.ndarray:
@@ -553,6 +553,11 @@ def save_best_design(results_dir: Path, best: dict) -> None:
             initial_points=initial_positions,
             title=f"Best simulated point cloud | B={b_magnitude:.4f} T",
         )
+        render_interactive_viewer(
+            best,
+            results_dir / "best_viewer.html",
+            title=f"Best magnetic sheet design | B={b_magnitude:.4f} T",
+        )
     except Exception as exc:
         print(f"[plot] Could not save plots: {exc}", flush=True)
 
@@ -608,6 +613,7 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
     segment_count = int(np.prod(segment_shape))
     has_hinge_params = params.size == 3 * segment_count
     has_segmented_params = params.size in (2 * segment_count, 3 * segment_count)
+    roles, role_names = _mechanism_roles_for_csv(result, segment_shape)
 
     rows = []
     for x in range(material.shape[0]):
@@ -624,6 +630,7 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
                 theta_param = float(params[segment_id]) if has_segmented_params else np.nan
                 phi_param = float(params[segment_count + segment_id]) if has_segmented_params else np.nan
                 hole_param = float(params[2 * segment_count + segment_id]) if has_hinge_params else np.nan
+                role = int(roles[seg_xyz])
                 rows.append(
                     [
                         x,
@@ -638,6 +645,7 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
                         theta_param,
                         phi_param,
                         hole_param,
+                        role,
                         b_magnitude,
                         mx,
                         my,
@@ -659,11 +667,40 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
     header = (
         "x_index,y_index,z_index,segment_id,segment_x,segment_y,segment_z,"
         "material,is_hole,theta_param,phi_param,hole_param,"
+        "mechanism_role,"
         "B_magnitude,"
         "Mx,My,Mz,Mtheta,Mphi,"
         "initial_x,initial_y,initial_z,final_x,final_y,final_z,target_x,target_y,target_z"
     )
     np.savetxt(path, np.asarray(rows, dtype=float), delimiter=",", header=header, comments="")
+    role_path = path.with_name(path.stem + "_role_map.json")
+    role_path.write_text(json.dumps(role_names, indent=2), encoding="utf-8")
+
+
+def _mechanism_roles_for_csv(result: dict, segment_shape: tuple[int, int, int]) -> tuple[np.ndarray, dict[str, str]]:
+    config = result["config"]
+    if config["optimization"].get("parameterization") == "fact_hinge_panel":
+        from .config import ExperimentConfig, GeometryConfig, BoundaryConfig, MaterialConfig, MagneticsConfig, TargetConfig, RewardConfig, OptimizationConfig
+        from .magnetization import fact_segment_roles
+
+        cfg = ExperimentConfig(
+            geometry=GeometryConfig(**config["geometry"]),
+            boundary=BoundaryConfig(**config["boundary"]),
+            material=MaterialConfig(**config["material"]),
+            magnetics=MagneticsConfig(**config["magnetics"]),
+            target=TargetConfig(**config["target"]),
+            reward=RewardConfig(**config["reward"]),
+            optimization=OptimizationConfig(**config["optimization"]),
+        )
+        roles, _allowed = fact_segment_roles(cfg, segment_shape)
+    else:
+        roles = np.ones(segment_shape, dtype=int)
+        params = np.asarray(result.get("design_params", result.get("params", [])), dtype=float)
+        segment_count = int(np.prod(segment_shape))
+        if params.size >= 3 * segment_count:
+            holes = params[2 * segment_count : 3 * segment_count].reshape(segment_shape)
+            roles = np.where(holes > 0.12, 3, 1)
+    return roles, {"0": "protected_panel", "1": "panel", "2": "transition", "3": "hinge"}
 
 
 def _active_points(positions: np.ndarray, material: np.ndarray) -> np.ndarray:

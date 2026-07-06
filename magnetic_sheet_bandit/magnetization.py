@@ -149,6 +149,9 @@ def decode_design(params: np.ndarray, config) -> tuple[np.ndarray, np.ndarray]:
     if config.optimization.parameterization in ("segmented_2d_hinge", "segmented_2d_hinge_guided"):
         return decode_segmented_2d_hinge(params, config)
 
+    if config.optimization.parameterization == "fact_hinge_panel":
+        return decode_fact_hinge_panel(params, config)
+
     raise ValueError(f"Unknown parameterization: {config.optimization.parameterization}")
 
 
@@ -190,6 +193,140 @@ def decode_segmented_2d_hinge(params: np.ndarray, config) -> tuple[np.ndarray, n
         target_edge_y=config.target.edge_y_index,
     )
     return material, M_dirs
+
+
+def decode_fact_hinge_panel(params: np.ndarray, config) -> tuple[np.ndarray, np.ndarray]:
+    """Decode a mechanism-guided panel/hinge design.
+
+    This keeps the same segmented magnetization variables as the old hinge
+    representation, but gives the morphology a FACT-like interpretation:
+    low-curvature target regions act as panels, while curvature peaks are
+    allowed to become compliant hinges through bounded notches.
+    """
+    params = np.asarray(params, dtype=float)
+    segment_shape = _segment_shape((config.nx, config.ny, config.nz), config.optimization.material_segment_size)
+    segment_count = int(np.prod(segment_shape))
+    if params.shape != (3 * segment_count,):
+        raise ValueError(f"fact_hinge_panel expects {3 * segment_count} params, got {params.shape}.")
+
+    M_dirs = decode_segmented_2d(params[: 2 * segment_count], config)
+    raw_hinge_strength = params[2 * segment_count :].reshape(segment_shape)
+    roles, allowed = fact_segment_roles(config, segment_shape)
+    hinge_strength = np.minimum(raw_hinge_strength, allowed)
+    material = _decode_fact_hinge_material(
+        hinge_strength,
+        roles,
+        (config.nx, config.ny, config.nz),
+        config.optimization.material_segment_size,
+        target_edge_y=config.target.edge_y_index,
+    )
+    return material, M_dirs
+
+
+def fact_segment_roles(config, segment_shape: tuple[int, int, int]) -> tuple[np.ndarray, np.ndarray]:
+    """Return semantic segment roles and maximum hinge strength.
+
+    Roles:
+      0 = protected/prefix panel
+      1 = regular panel
+      2 = transition panel
+      3 = hinge candidate
+    """
+    target_z = _target_z_for_fact(config)
+    curvature = np.zeros_like(target_z, dtype=float)
+    if target_z.size >= 3:
+        curvature[1:-1] = np.abs(target_z[:-2] - 2.0 * target_z[1:-1] + target_z[2:])
+        curvature[0] = curvature[1]
+        curvature[-1] = curvature[-2]
+    max_curv = float(np.max(curvature)) if curvature.size else 0.0
+    if max_curv > 1e-12:
+        curvature = curvature / max_curv
+
+    sx, _sy, _sz = config.optimization.material_segment_size
+    flat_limit = int(round(config.nx * min(max(config.target.flat_prefix_fraction, 0.0), 0.8)))
+    roles = np.ones(segment_shape, dtype=int)
+    allowed = np.full(segment_shape, 0.04, dtype=float)
+    for seg_x in range(segment_shape[0]):
+        x0 = seg_x * sx
+        x1 = min((seg_x + 1) * sx, config.nx)
+        score = float(np.max(curvature[x0:x1])) if x1 > x0 else 0.0
+        x_center = x0 + 0.5 * (x1 - x0)
+        if x_center < flat_limit:
+            role, upper = 0, 0.0
+        elif score >= 0.45:
+            role, upper = 3, 0.6
+        elif score >= 0.15:
+            role, upper = 2, 0.25
+        else:
+            role, upper = 1, 0.04
+        roles[seg_x, :, :] = role
+        allowed[seg_x, :, :] = upper
+    return roles, allowed
+
+
+def _target_z_for_fact(config) -> np.ndarray:
+    from .target import make_target
+
+    return np.asarray(
+        make_target(
+            kind=config.target.kind,
+            nx=config.nx,
+            amplitude=config.target.amplitude,
+            periods=config.target.periods,
+            phase=config.target.phase,
+            flat_prefix_fraction=config.target.flat_prefix_fraction,
+        ),
+        dtype=float,
+    )
+
+
+def _decode_fact_hinge_material(
+    hinge_strength_segments: np.ndarray,
+    roles: np.ndarray,
+    size_xyz: tuple[int, int, int],
+    segment_size_xyz: tuple[int, int, int],
+    target_edge_y: int,
+) -> np.ndarray:
+    material = np.ones(size_xyz, dtype=int)
+    nx, ny, nz = size_xyz
+    sx, _sy, sz = segment_size_xyz
+    protected_side_high = target_edge_y >= (ny - 1) / 2.0
+
+    for seg_x in range(hinge_strength_segments.shape[0]):
+        x0 = seg_x * sx
+        x1 = min((seg_x + 1) * sx, nx)
+        for seg_z in range(hinge_strength_segments.shape[2]):
+            z0 = seg_z * sz
+            z1 = min((seg_z + 1) * sz, nz)
+            role = int(np.max(roles[seg_x, :, seg_z]))
+            ratio = float(np.max(hinge_strength_segments[seg_x, :, seg_z]))
+            if role < 2 or ratio <= 0.0:
+                continue
+
+            removable_rows = max(ny - 2, 0)
+            remove_count = int(np.floor(np.clip(ratio, 0.0, 0.6) * ny + 1e-9))
+            remove_count = min(remove_count, removable_rows)
+            if remove_count <= 0:
+                continue
+
+            if protected_side_high:
+                rows_to_remove = range(1, 1 + remove_count)
+            else:
+                rows_to_remove = range(ny - 1 - remove_count, ny - 1)
+            cut_x0, cut_x1 = _interior_cut_span(x0, x1)
+            for y in rows_to_remove:
+                material[cut_x0:cut_x1, y, z0:z1] = 0
+
+    _fill_panel_boundaries(material)
+    return _keep_largest_component(material)
+
+
+def _fill_panel_boundaries(material: np.ndarray) -> None:
+    # Keep rails and end caps intact so notches behave like hinges, not fractures.
+    material[0, :, :] = 1
+    material[-1, :, :] = 1
+    material[:, 0, :] = 1
+    material[:, -1, :] = 1
 
 
 def _decode_hinge_material(

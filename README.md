@@ -257,6 +257,95 @@ mcts_bo:
   bandit 负责策略/区域/预算分配，BO 负责连续候选选择。
 ```
 
+## 新增: FACT / hinge-panel 机制引导版本
+
+早期 CPPN 或 segmented hinge 表示虽然能搜索到形状，但空洞分布缺少明确物理语义：
+
+```text
+为什么这里有孔？
+为什么平直区也参与变形？
+为什么折弯应该集中在哪里？
+```
+
+为了解决这个可解释性问题，新增了 FACT-inspired 的机制语法：
+
+```text
+parameterization = fact_hinge_panel
+```
+
+它把结构先解释成：
+
+```text
+protected panel  # 前段/功能区，尽量保持完整和平直
+panel            # 低曲率区域，默认保持完整材料
+transition       # 过渡区，允许少量柔化
+hinge            # 目标曲率峰附近，允许明显空洞/柔性铰链
+```
+
+也就是说，空洞不再是完全自由生长，而是受目标曲率和功能区约束：
+
+```text
+目标曲率大 -> 允许形成 hinge
+目标曲率小 -> 保持 panel
+flat prefix -> protected panel，不允许开孔
+```
+
+对应脚本：
+
+```bash
+./scripts/run_fact_mcts_bo_bandit.sh
+```
+
+对应配置：
+
+```text
+configs/triangle_wave_fact_hinge_panel.json
+```
+
+这个版本仍然使用：
+
+```text
+MCTS/UCB 选择离散搜索路径
+BO/surrogate 选择连续参数
+Voxelyze 做真实仿真
+```
+
+但被搜索的对象更接近物理机构参数：
+
+```text
+panel/hinge 机制角色
+hinge 强度 / hole ratio
+分段磁化方向
+外磁场强度 B_magnitude
+```
+
+## 交互式结果 UI
+
+每次保存 best design 时，结果目录会生成：
+
+```text
+best_viewer.html
+```
+
+这个文件可以直接用浏览器打开，不需要重新运行 Python。它会显示：
+
+```text
+最终三维体素点云
+目标点
+hole / panel / hinge 的机制颜色
+每个 segment 聚合后的磁化方向箭头
+```
+
+UI 中有按钮可以：
+
+```text
+显示/关闭磁化箭头
+显示/关闭目标点
+拖拽或滑条绕 z 轴旋转观察
+```
+
+为了避免箭头太密，磁化方向不是每个体素画一个，而是按 segment 聚合成平均箭头。
+
 当前版本已经能跑通：
 
 ```text

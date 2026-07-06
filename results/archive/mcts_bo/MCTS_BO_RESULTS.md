@@ -181,3 +181,94 @@ results/archive/mcts_bo/
 ```
 
 并更新本文件。
+
+## 2026-07-06 FACT hinge-panel 版本
+
+本次更新不是继续自由搜索任意空洞，而是把拓扑改成更容易解释的 FACT/compliant-mechanism 思路：
+
+```text
+protected flat panel
+  ↓
+regular panel
+  ↓
+transition panel
+  ↓
+hinge candidate / notch
+```
+
+也就是说，空洞不再是“哪里都可以随机挖”，而是更接近“在可能需要折弯的位置形成柔性铰链，在需要保持形状的位置保持面板完整”。这样后续讲论文时，可以把结构解释成“面板 + 柔性铰链”的物理拓扑，而不是只能说搜索器碰巧找到了一个形状。
+
+运行脚本：
+
+```bash
+PYTHON=/home/mesonluuuu/miniforge3/envs/magsoft/bin/python ./scripts/run_fact_mcts_bo_bandit.sh
+```
+
+配置：
+
+```text
+configs/triangle_wave_fact_hinge_panel.json
+```
+
+结果位置：
+
+```text
+results/mcts_bo_run_001
+```
+
+注意：这个文件夹目前还没有移动进 `archive/mcts_bo/`，因为其中包含交互式 UI 和本次新生成的完整结果。后续确认保留后，可以再归档。
+
+### 结果指标
+
+| 项目 | 数值 |
+|---|---:|
+| reward | -0.012872 |
+| shape error | 0.012872 |
+| slope mismatch | 0.053804 |
+| curvature mismatch | 0.046543 |
+| roughness | 1.014258 |
+| B magnitude | 0.069051 |
+
+相对旧主线最好结果：
+
+| 版本 | shape error | B magnitude | 备注 |
+|---|---:|---:|---|
+| `archive/mcts_bo/mcts_bo_run_003` | 0.014728 | 0.071741 | 旧 MCTS-BO 最好结果 |
+| `results/mcts_bo_run_001` | 0.012872 | 0.069051 | FACT hinge-panel + UI 版本 |
+
+本次 FACT 版本在数值上比旧 best 更低，同时输出中保留了每个体素的机制角色和磁化方向，便于解释“哪里是铰链、哪里是面板、每一段磁化方向如何变化”。
+
+### 新增输出
+
+```text
+results/mcts_bo_run_001/best_viewer.html
+```
+
+这是一个自包含的交互式 HTML 结果查看器，可以直接用浏览器打开。功能包括：
+
+- 三维点云查看最终形状。
+- 鼠标拖拽或滑条绕 z 轴/俯仰旋转。
+- 可切换显示目标点云。
+- 可切换显示磁化箭头。
+- 磁化箭头按 segment 聚合，避免每个体素一个箭头导致图太乱。
+- 颜色表示机制角色，而不是简单高度上色。
+
+关键数据文件：
+
+```text
+results/mcts_bo_run_001/best_voxel_design.csv
+results/mcts_bo_run_001/best_voxel_design_role_map.json
+results/mcts_bo_run_001/best_design.json
+results/mcts_bo_run_001/finalData/finalShape3D_isometric.png
+```
+
+其中 `best_voxel_design.csv` 包含体素坐标、材料有无、磁化方向和 `mechanism_role`，是后续解释与画图最重要的文件。
+
+### 本次结论
+
+这次结果说明 FACT 风格参数化是值得继续走的，因为它同时改善了两件事：
+
+1. 数值结果略优于旧 MCTS-BO best。
+2. 拓扑结构更容易解释，不再只是黑盒搜索出来的空洞图案。
+
+后续真正要验证的是：这种 hinge-panel 约束能否迁移到其他目标形状，而不只是 triangle wave。
