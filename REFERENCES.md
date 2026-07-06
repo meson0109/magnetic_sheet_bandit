@@ -58,14 +58,46 @@ Link: https://arxiv.org/abs/2407.07591
 
 > 将 MAP-Elites 与 topology optimization 结合，并通过可变 void regions 探索软机器人设计空间。可参考其“参数化 void region”思想，替代体素级随机空洞。
 
+[11] J. B. Hopkins and M. L. Culpepper, “Synthesis of Multi-degree of Freedom, Parallel Flexure System Concepts via Freedom and Constraint Topology (FACT). Part I: Principles,” *Precision Engineering*, vol. 34, no. 2, pp. 259-270, 2010.  
+Link: https://doi.org/10.1016/j.precisioneng.2009.06.008
+
+> FACT 的原则性文献。对本项目的启发是：柔性结构应先定义希望释放/约束的自由度，再布置柔性单元，而不是让空洞在全域自由随机出现。
+
+[12] J. B. Hopkins and M. L. Culpepper, “Synthesis of Multi-degree of Freedom, Parallel Flexure System Concepts via Freedom and Constraint Topology (FACT). Part II: Practice,” *Precision Engineering*, vol. 34, no. 2, pp. 271-278, 2010.  
+Link: https://doi.org/10.1016/j.precisioneng.2009.06.007
+
+> FACT 的实践性文献。对本项目的启发是：可以把磁软片看成 panel + flexure/hinge band 的组合，而不是无语义体素图案。
+
+[13] S. Kirmse, L. F. Campanile, and A. Hasse, “Topology-optimization based design of multi-degree-of-freedom compliant mechanisms,” arXiv:2105.07894, 2021.  
+Link: https://arxiv.org/abs/2105.07894
+
+> 柔顺机构多自由度拓扑优化参考。对本项目的启发是：复杂形变可拆成多个局部/伪自由度，再用结构设计控制每个区域如何变形。
+
+## Continuous Magnetization and Reprogrammable Magnetic Morphing
+
+[14] X. Kuang, S. Wu, Y. Jin, Q. Ze, S. M. Montgomery, L. Yue, H. J. Qi, and R. Zhao, “Magnetic Dynamic Polymers for Modular Assembling and Reconfigurable Morphing Architectures,” arXiv:2011.07736, 2020.  
+Link: https://arxiv.org/abs/2011.07736
+
+> 强调复杂几何与磁化分布共同决定形变模式。对本项目的启发是：磁化编码应该作为一种可制造的空间分布，而不是每个体素独立随机翻转。
+
+[15] Q. Ze, X. Kuang, S. Wu, J. Wong, S. M. Montgomery, R. Zhang, J. M. Kovitz, F. Yang, H. J. Qi, and R. Zhao, “Magnetic Shape Memory Polymers with Integrated Multifunctional Shape Manipulations,” arXiv:1909.13171, 2019.  
+Link: https://arxiv.org/abs/1909.13171
+
+> 磁化 profile 驱动快速可逆形变，并可通过材料状态实现形状锁定。对本项目的启发是：外磁场强度和磁化 profile 都应作为设计变量，但磁化 profile 需要具有空间连续性/区域一致性。
+
+[16] Y. Bai, H. Wang, Y. Xue, Y. Pan, J.-T. Kim, X. Ni, T.-L. Liu, Y. Yang, M. Han, Y. Huang, J. A. Rogers, and X. Ni, “A dynamically reprogrammable metasurface with self-evolving shape morphing,” arXiv:2112.04631, 2021.  
+Link: https://arxiv.org/abs/2112.04631
+
+> 分布式驱动 + 反馈优化的形变表面。对本项目的启发是：对于片状结构，驱动/编码应具有区域组织和连续过渡，优化算法负责选择区域和参数，而不是让每个离散点完全独立。
+
 ## Interpretable Inverse Design and Metamaterials
 
-[11] W. Chen, R. Sun, D. Lee, C. M. Portela, and W. Chen, “Generative Inverse Design of Metamaterials with Functional Responses by Interpretable Learning,” arXiv:2401.00003, 2023.  
+[17] W. Chen, R. Sun, D. Lee, C. M. Portela, and W. Chen, “Generative Inverse Design of Metamaterials with Functional Responses by Interpretable Learning,” arXiv:2401.00003, 2023.  
 Link: https://arxiv.org/abs/2401.00003
 
 > RIGID: random-forest-based interpretable generative inverse design。对本项目启发是：可以用可解释 surrogate 分析 hinge 位置、hole ratio、B magnitude 等变量对形变的影响。
 
-[12] S. Hong, K. Kim, W. Jung, W. Kim, N. Kim, and H. Lee, “Inverse Design of Mechanical Metamaterials Using a Point-Cloud-Based Deep Generative Model,” arXiv:2411.19681, 2024.  
+[18] S. Hong, K. Kim, W. Jung, W. Kim, N. Kim, and H. Lee, “Inverse Design of Mechanical Metamaterials Using a Point-Cloud-Based Deep Generative Model,” arXiv:2411.19681, 2024.  
 Link: https://arxiv.org/abs/2411.19681
 
 > 机械超材料点云生成式逆向设计参考。对本项目启发是：可以从单一 best design 走向机制族/设计簇分析，例如 one-hinge、two-hinge、distributed-bending 等。

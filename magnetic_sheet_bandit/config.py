@@ -126,7 +126,13 @@ def load_config(path: str | Path) -> ExperimentConfig:
         bounds = [(-weight_bound, weight_bound)] * morphology_params
         bounds += [(-1.0, 1.0)] * segment_count
         bounds += [(0.0, 3.141592653589793)] * segment_count
-    if parameterization in ("segmented_2d", "segmented_2d_hinge", "segmented_2d_hinge_guided", "fact_hinge_panel") and not bounds:
+    if parameterization in (
+        "segmented_2d",
+        "segmented_2d_hinge",
+        "segmented_2d_hinge_guided",
+        "fact_hinge_panel",
+        "fact_smooth_hinge_panel",
+    ) and not bounds:
         segment_size = tuple(opt.get("material_segment_size", [3, 5, 1]))
         geom = _get(raw, "geometry")
         segment_count = 1
@@ -135,8 +141,16 @@ def load_config(path: str | Path) -> ExperimentConfig:
             segment_size,
         ):
             segment_count *= (int(size) + int(step) - 1) // int(step)
-        bounds = [(-1.0, 1.0)] * segment_count
-        bounds += [(0.0, 3.141592653589793)] * segment_count
+        if parameterization == "fact_smooth_hinge_panel":
+            # Smooth FACT stores continuous legacy Mtheta/Mphi control fields
+            # directly. The decoder filters these fields before expanding them
+            # to voxels, so adjacent columns cannot flip independently.
+            bounds = [(-3.141592653589793, 3.141592653589793)] * segment_count
+            bounds += [(0.0, 3.141592653589793)] * segment_count
+            bounds += [(0.0, 1.0)] * segment_count
+        else:
+            bounds = [(-1.0, 1.0)] * segment_count
+            bounds += [(0.0, 3.141592653589793)] * segment_count
         if parameterization == "segmented_2d_hinge":
             bounds += [(0.0, 0.6)] * segment_count
         if parameterization in ("segmented_2d_hinge_guided", "fact_hinge_panel"):
@@ -219,7 +233,13 @@ def load_config(path: str | Path) -> ExperimentConfig:
 def _bounds_include_B(bounds: list[tuple[float, float]], parameterization: str) -> bool:
     if not bounds:
         return False
-    if parameterization in ("segmented_2d", "segmented_2d_hinge", "segmented_2d_hinge_guided", "fact_hinge_panel"):
+    if parameterization in (
+        "segmented_2d",
+        "segmented_2d_hinge",
+        "segmented_2d_hinge_guided",
+        "fact_hinge_panel",
+        "fact_smooth_hinge_panel",
+    ):
         return len(bounds) % 3 == 1
     return False
 

@@ -272,3 +272,86 @@ results/mcts_bo_run_001/finalData/finalShape3D_isometric.png
 2. 拓扑结构更容易解释，不再只是黑盒搜索出来的空洞图案。
 
 后续真正要验证的是：这种 hinge-panel 约束能否迁移到其他目标形状，而不只是 triangle wave。
+
+## 2026-07-06 smooth FACT hinge-band 版本
+
+在检查 `results/mcts_bo_run_001/best_viewer.html` 后发现，第一版 FACT 虽然数值更好，但仍然存在两个物理解释问题：
+
+```text
+1. hinge 区域过硬，很多时候只有单列切口。
+2. 磁化方向逐 segment 独立，flat prefix 和 panel 内也会出现 0/pi 级别突变。
+```
+
+因此新增：
+
+```text
+parameterization = fact_smooth_hinge_panel
+```
+
+运行脚本：
+
+```bash
+PYTHON=/home/mesonluuuu/miniforge3/envs/magsoft/bin/python ./scripts/run_fact_smooth_mcts_bo_bandit.sh
+```
+
+配置：
+
+```text
+configs/triangle_wave_fact_smooth_hinge_panel.json
+```
+
+结果位置：
+
+```text
+results/mcts_bo_run_002
+```
+
+交互 UI：
+
+```text
+results/mcts_bo_run_002/best_viewer.html
+```
+
+### 结果指标
+
+| 项目 | 数值 |
+|---|---:|
+| reward | -0.040406 |
+| shape error | 0.037524 |
+| slope mismatch | 0.115876 |
+| curvature mismatch | 0.058252 |
+| roughness | 0.192168 |
+| B magnitude | 0.079558 |
+
+它的 shape error 不如第一版 FACT 的 `0.012872`，但机制更干净：
+
+| 指标 | 第一版 FACT `mcts_bo_run_001` | smooth FACT `mcts_bo_run_002` |
+|---|---:|---:|
+| max adjacent magnetization jump | 3.141593 | 0.850000 |
+| mean adjacent magnetization jump | 1.880426 | 0.522257 |
+| actual hinge segments with holes | 3 | 7 |
+
+实际空洞分布：
+
+```text
+protected panel: 0 / 30 voxels are holes
+panel:           0 / 100 voxels are holes
+transition:      0 / 15 voxels are holes
+hinge:           7 / 35 voxels are holes
+```
+
+这说明新版确实把空洞集中到了 hinge band，而不是在平直区乱挖；磁化方向也不再出现相邻 segment 直接反向的硬突变。
+
+### 设计取舍
+
+第一版 FACT 更像“数值最优”，但存在不可解释的局部突变。  
+smooth FACT 更像“机制可解释”，但因为搜索空间受限，120 轮内 shape error 更高。
+
+后续建议：
+
+```text
+1. 保留 smooth FACT 作为主线参数化。
+2. 增加迭代数或 warm-start smooth 版本自己的 archive，而不是 warm-start 旧 FACT。
+3. 继续优化 hinge band 宽度和 transition 参与方式。
+4. 对比 triangle wave / sine / sheet pit，验证这种物理先验是否能泛化。
+```

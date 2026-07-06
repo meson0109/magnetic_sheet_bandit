@@ -202,7 +202,7 @@ def _viewer_payload(result: dict, title: str) -> dict:
 
 def _fact_roles_for_viewer(result: dict, segment_shape: tuple[int, int, int]) -> tuple[np.ndarray, dict[str, str]]:
     config = result["config"]
-    if config["optimization"].get("parameterization") == "fact_hinge_panel":
+    if str(config["optimization"].get("parameterization", "")).startswith("fact_"):
         from .config import ExperimentConfig, GeometryConfig, BoundaryConfig, MaterialConfig, MagneticsConfig, TargetConfig, RewardConfig, OptimizationConfig
         from .magnetization import fact_segment_roles
 

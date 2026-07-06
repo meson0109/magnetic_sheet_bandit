@@ -152,6 +152,9 @@ def decode_design(params: np.ndarray, config) -> tuple[np.ndarray, np.ndarray]:
     if config.optimization.parameterization == "fact_hinge_panel":
         return decode_fact_hinge_panel(params, config)
 
+    if config.optimization.parameterization == "fact_smooth_hinge_panel":
+        return decode_fact_smooth_hinge_panel(params, config)
+
     raise ValueError(f"Unknown parameterization: {config.optimization.parameterization}")
 
 
@@ -223,6 +226,46 @@ def decode_fact_hinge_panel(params: np.ndarray, config) -> tuple[np.ndarray, np.
     return material, M_dirs
 
 
+def decode_fact_smooth_hinge_panel(params: np.ndarray, config) -> tuple[np.ndarray, np.ndarray]:
+    """Decode a mechanism-guided design with smooth magnetization fields.
+
+    Compared with ``fact_hinge_panel``, this parameterization keeps the same
+    panel/transition/hinge interpretation for morphology, but treats the
+    magnetic code as a manufacturable field rather than independent per-column
+    decisions. Raw Mtheta/Mphi/hole values are filtered along x before being
+    expanded to voxels. The flat prefix is kept magnetically coherent, while
+    hinge neighborhoods are still allowed to vary enough to generate bends.
+    """
+    params = np.asarray(params, dtype=float)
+    segment_shape = _segment_shape((config.nx, config.ny, config.nz), config.optimization.material_segment_size)
+    segment_count = int(np.prod(segment_shape))
+    if params.shape != (3 * segment_count,):
+        raise ValueError(f"fact_smooth_hinge_panel expects {3 * segment_count} params, got {params.shape}.")
+
+    mtheta_raw = params[:segment_count].reshape(segment_shape)
+    mphi_raw = params[segment_count : 2 * segment_count].reshape(segment_shape)
+    hinge_raw = params[2 * segment_count :].reshape(segment_shape)
+
+    roles, allowed = fact_segment_roles(config, segment_shape)
+    mtheta_segments = _smooth_segment_field(mtheta_raw, roles, config, is_angle=True)
+    mphi_segments = _smooth_segment_field(mphi_raw, roles, config, is_angle=False)
+
+    hinge_strength = _smooth_segment_field(hinge_raw, roles, config, is_angle=False)
+    hinge_strength = np.clip(hinge_strength, 0.0, 1.0) * allowed
+
+    theta = _expand_segments(mtheta_segments, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
+    phi = _expand_segments(mphi_segments, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
+    M_dirs = legacy_angles_to_unit(theta, phi)
+    material = _decode_fact_hinge_material(
+        hinge_strength,
+        roles,
+        (config.nx, config.ny, config.nz),
+        config.optimization.material_segment_size,
+        target_edge_y=config.target.edge_y_index,
+    )
+    return material, M_dirs
+
+
 def fact_segment_roles(config, segment_shape: tuple[int, int, int]) -> tuple[np.ndarray, np.ndarray]:
     """Return semantic segment roles and maximum hinge strength.
 
@@ -238,6 +281,7 @@ def fact_segment_roles(config, segment_shape: tuple[int, int, int]) -> tuple[np.
         curvature[1:-1] = np.abs(target_z[:-2] - 2.0 * target_z[1:-1] + target_z[2:])
         curvature[0] = curvature[1]
         curvature[-1] = curvature[-2]
+    curvature = _smooth_1d(curvature, passes=2)
     max_curv = float(np.max(curvature)) if curvature.size else 0.0
     if max_curv > 1e-12:
         curvature = curvature / max_curv
@@ -258,10 +302,62 @@ def fact_segment_roles(config, segment_shape: tuple[int, int, int]) -> tuple[np.
         elif score >= 0.15:
             role, upper = 2, 0.25
         else:
-            role, upper = 1, 0.04
+            role, upper = 1, 0.06
         roles[seg_x, :, :] = role
         allowed[seg_x, :, :] = upper
     return roles, allowed
+
+
+def _smooth_segment_field(
+    values: np.ndarray,
+    roles: np.ndarray,
+    config,
+    is_angle: bool,
+) -> np.ndarray:
+    """Smooth segment fields along x while preserving hinge expressiveness."""
+    out = np.asarray(values, dtype=float).copy()
+    if is_angle:
+        out = np.unwrap(out, axis=0)
+
+    flat_limit = int(round(config.nx * min(max(config.target.flat_prefix_fraction, 0.0), 0.8)))
+    sx, _sy, _sz = config.optimization.material_segment_size
+    flat_segments = min(out.shape[0], max(0, (flat_limit + sx - 1) // sx))
+
+    # Panels should behave like coherent bodies; hinges/transition zones may
+    # change faster, but still through a filtered field rather than hard flips.
+    out = _smooth_along_x(out, passes=4)
+    if flat_segments > 0:
+        prefix_mean = np.mean(out[:flat_segments, :, :], axis=0, keepdims=True)
+        out[:flat_segments, :, :] = prefix_mean
+
+    hinge_mask = roles >= 2
+    if np.any(hinge_mask):
+        # Blend some original local variation back only in hinge/transition
+        # zones. This is the "sharp where physically needed" part.
+        raw = np.unwrap(values, axis=0) if is_angle else np.asarray(values, dtype=float)
+        out = np.where(hinge_mask, 0.90 * out + 0.10 * raw, out)
+
+    if is_angle:
+        out = _limit_adjacent_delta(out, max_delta=0.85)
+        out = (out + np.pi) % (2.0 * np.pi) - np.pi
+    else:
+        out = _limit_adjacent_delta(out, max_delta=0.55)
+        out = np.clip(out, 0.0, np.pi)
+    return out
+
+
+def _limit_adjacent_delta(values: np.ndarray, max_delta: float) -> np.ndarray:
+    out = np.asarray(values, dtype=float).copy()
+    if out.shape[0] < 2:
+        return out
+    max_delta = float(max_delta)
+    for x in range(1, out.shape[0]):
+        delta = np.clip(out[x, :, :] - out[x - 1, :, :], -max_delta, max_delta)
+        out[x, :, :] = out[x - 1, :, :] + delta
+    for x in range(out.shape[0] - 2, -1, -1):
+        delta = np.clip(out[x, :, :] - out[x + 1, :, :], -max_delta, max_delta)
+        out[x, :, :] = out[x + 1, :, :] + delta
+    return out
 
 
 def _target_z_for_fact(config) -> np.ndarray:
@@ -278,6 +374,26 @@ def _target_z_for_fact(config) -> np.ndarray:
         ),
         dtype=float,
     )
+
+
+def _smooth_1d(values: np.ndarray, passes: int = 1) -> np.ndarray:
+    out = np.asarray(values, dtype=float).copy()
+    if out.size < 3:
+        return out
+    for _ in range(max(int(passes), 0)):
+        padded = np.pad(out, (1, 1), mode="edge")
+        out = 0.25 * padded[:-2] + 0.5 * padded[1:-1] + 0.25 * padded[2:]
+    return out
+
+
+def _smooth_along_x(values: np.ndarray, passes: int = 1) -> np.ndarray:
+    out = np.asarray(values, dtype=float).copy()
+    if out.shape[0] < 3:
+        return out
+    for _ in range(max(int(passes), 0)):
+        padded = np.pad(out, ((1, 1), (0, 0), (0, 0)), mode="edge")
+        out = 0.25 * padded[:-2, :, :] + 0.5 * padded[1:-1, :, :] + 0.25 * padded[2:, :, :]
+    return out
 
 
 def _decode_fact_hinge_material(

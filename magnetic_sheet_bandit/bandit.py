@@ -614,6 +614,7 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
     has_hinge_params = params.size == 3 * segment_count
     has_segmented_params = params.size in (2 * segment_count, 3 * segment_count)
     roles, role_names = _mechanism_roles_for_csv(result, segment_shape)
+    segment_hole_ratio = _actual_segment_hole_ratio(material, segment_size, segment_shape)
 
     rows = []
     for x in range(material.shape[0]):
@@ -630,6 +631,7 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
                 theta_param = float(params[segment_id]) if has_segmented_params else np.nan
                 phi_param = float(params[segment_count + segment_id]) if has_segmented_params else np.nan
                 hole_param = float(params[2 * segment_count + segment_id]) if has_hinge_params else np.nan
+                actual_hole_ratio = float(segment_hole_ratio[seg_xyz])
                 role = int(roles[seg_xyz])
                 rows.append(
                     [
@@ -645,6 +647,7 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
                         theta_param,
                         phi_param,
                         hole_param,
+                        actual_hole_ratio,
                         role,
                         b_magnitude,
                         mx,
@@ -666,7 +669,7 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
 
     header = (
         "x_index,y_index,z_index,segment_id,segment_x,segment_y,segment_z,"
-        "material,is_hole,theta_param,phi_param,hole_param,"
+        "material,is_hole,theta_param,phi_param,hole_param,actual_segment_hole_ratio,"
         "mechanism_role,"
         "B_magnitude,"
         "Mx,My,Mz,Mtheta,Mphi,"
@@ -677,9 +680,28 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
     role_path.write_text(json.dumps(role_names, indent=2), encoding="utf-8")
 
 
+def _actual_segment_hole_ratio(
+    material: np.ndarray,
+    segment_size: tuple[int, int, int],
+    segment_shape: tuple[int, int, int],
+) -> np.ndarray:
+    ratios = np.zeros(segment_shape, dtype=float)
+    sx, sy, sz = segment_size
+    for seg_x in range(segment_shape[0]):
+        for seg_y in range(segment_shape[1]):
+            for seg_z in range(segment_shape[2]):
+                block = material[
+                    seg_x * sx : min((seg_x + 1) * sx, material.shape[0]),
+                    seg_y * sy : min((seg_y + 1) * sy, material.shape[1]),
+                    seg_z * sz : min((seg_z + 1) * sz, material.shape[2]),
+                ]
+                ratios[seg_x, seg_y, seg_z] = float(np.mean(block <= 0)) if block.size else 0.0
+    return ratios
+
+
 def _mechanism_roles_for_csv(result: dict, segment_shape: tuple[int, int, int]) -> tuple[np.ndarray, dict[str, str]]:
     config = result["config"]
-    if config["optimization"].get("parameterization") == "fact_hinge_panel":
+    if str(config["optimization"].get("parameterization", "")).startswith("fact_"):
         from .config import ExperimentConfig, GeometryConfig, BoundaryConfig, MaterialConfig, MagneticsConfig, TargetConfig, RewardConfig, OptimizationConfig
         from .magnetization import fact_segment_roles
 

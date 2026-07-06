@@ -302,6 +302,48 @@ flat prefix -> protected panel，不允许开孔
 configs/triangle_wave_fact_hinge_panel.json
 ```
 
+这个第一版 FACT 结果暴露了两个问题：
+
+```text
+hinge 区域容易被硬切成单列
+磁化方向仍然逐 segment 独立，可能出现不物理的相邻突变
+```
+
+因此新增了更适合作为后续主线的 smooth FACT 版本：
+
+```text
+parameterization = fact_smooth_hinge_panel
+```
+
+对应脚本：
+
+```bash
+./scripts/run_fact_smooth_mcts_bo_bandit.sh
+```
+
+对应配置：
+
+```text
+configs/triangle_wave_fact_smooth_hinge_panel.json
+```
+
+这个版本参考 FACT/柔顺机构和磁软材料连续磁化编码的思路，把搜索空间改成：
+
+```text
+连续 Mtheta/Mphi 控制场
++ 有宽度的 hinge band
++ protected prefix 的一致磁化基调
++ 外磁场强度 B_magnitude
+```
+
+它的目标不是继续调三角波专用权重，而是把“可制造、可解释”的物理先验放进参数化里：
+
+```text
+平直面板区域 -> 磁化方向连续，不允许随机反向突变
+过渡区域 -> 允许逐渐变化
+铰链区域 -> 允许更强变化，但必须分布在一段 hinge band 内
+```
+
 这个版本仍然使用：
 
 ```text
@@ -315,7 +357,7 @@ Voxelyze 做真实仿真
 ```text
 panel/hinge 机制角色
 hinge 强度 / hole ratio
-分段磁化方向
+连续/平滑磁化方向
 外磁场强度 B_magnitude
 ```
 
