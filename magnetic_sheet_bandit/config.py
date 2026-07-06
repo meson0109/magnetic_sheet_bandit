@@ -132,6 +132,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
         "segmented_2d_hinge_guided",
         "fact_hinge_panel",
         "fact_smooth_hinge_panel",
+        "fact_planar_passive_hinge_panel",
     ) and not bounds:
         segment_size = tuple(opt.get("material_segment_size", [3, 5, 1]))
         geom = _get(raw, "geometry")
@@ -142,11 +143,15 @@ def load_config(path: str | Path) -> ExperimentConfig:
         ):
             segment_count *= (int(size) + int(step) - 1) // int(step)
         if parameterization == "fact_smooth_hinge_panel":
-            # Smooth FACT stores continuous legacy Mtheta/Mphi control fields
-            # directly. The decoder filters these fields before expanding them
-            # to voxels, so adjacent columns cannot flip independently.
             bounds = [(-3.141592653589793, 3.141592653589793)] * segment_count
             bounds += [(0.0, 3.141592653589793)] * segment_count
+            bounds += [(0.0, 1.0)] * segment_count
+        elif parameterization == "fact_planar_passive_hinge_panel":
+            # Planar passive FACT stores x-z magnetization angle, hinge
+            # strength, and magnetic activity. Material and magnetization are
+            # intentionally separated.
+            bounds = [(-3.141592653589793, 3.141592653589793)] * segment_count
+            bounds += [(0.0, 1.0)] * segment_count
             bounds += [(0.0, 1.0)] * segment_count
         else:
             bounds = [(-1.0, 1.0)] * segment_count
@@ -239,6 +244,7 @@ def _bounds_include_B(bounds: list[tuple[float, float]], parameterization: str) 
         "segmented_2d_hinge_guided",
         "fact_hinge_panel",
         "fact_smooth_hinge_panel",
+        "fact_planar_passive_hinge_panel",
     ):
         return len(bounds) % 3 == 1
     return False

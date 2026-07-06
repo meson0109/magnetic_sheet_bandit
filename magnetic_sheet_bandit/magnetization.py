@@ -30,6 +30,16 @@ def legacy_angles_to_unit(Mtheta: np.ndarray, Mphi: np.ndarray) -> np.ndarray:
     )
 
 
+def planar_xz_angle_to_unit(alpha: np.ndarray) -> np.ndarray:
+    """Return unit vectors constrained to the x-z plane.
+
+    alpha=0 points along +z, positive alpha rotates toward +x. This matches
+    the current 2D sheet experiments better than free 3D magnetization because
+    Voxelyze is run with magnetization_direction="2D".
+    """
+    return np.stack([np.sin(alpha), np.zeros_like(alpha), np.cos(alpha)], axis=-1)
+
+
 def fourier_10_to_angles(params: np.ndarray, nx: int, ny: int, nz: int = 1) -> tuple[np.ndarray, np.ndarray]:
     """Decode 10 Fourier coefficients into theta/phi angle fields."""
     params = np.asarray(params, dtype=float)
@@ -121,12 +131,18 @@ def decode_cppn(
 
 
 def decode_design(params: np.ndarray, config) -> tuple[np.ndarray, np.ndarray]:
+    material, M_dirs, _strength = decode_design_with_strength(params, config)
+    return material, M_dirs
+
+
+def decode_design_with_strength(params: np.ndarray, config) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     if config.optimization.parameterization == "fourier_10":
         material = np.ones((config.nx, config.ny, config.nz), dtype=int)
-        return material, decode_fourier_10(params, config.nx, config.ny, config.nz)
+        M_dirs = decode_fourier_10(params, config.nx, config.ny, config.nz)
+        return material, M_dirs, np.ones_like(material, dtype=float)
 
     if config.optimization.parameterization == "cppn":
-        return decode_cppn(
+        material, M_dirs = decode_cppn(
             params,
             config.nx,
             config.ny,
@@ -138,22 +154,31 @@ def decode_design(params: np.ndarray, config) -> tuple[np.ndarray, np.ndarray]:
             target_edge_y=config.target.edge_y_index,
             preserve_sheet_frame=config.optimization.preserve_sheet_frame,
         )
+        return material, M_dirs, np.ones_like(material, dtype=float)
 
     if config.optimization.parameterization == "morph_cppn_segmented_2d":
-        return decode_morph_cppn_segmented_2d(params, config)
+        material, M_dirs = decode_morph_cppn_segmented_2d(params, config)
+        return material, M_dirs, np.ones_like(material, dtype=float)
 
     if config.optimization.parameterization == "segmented_2d":
         material = np.ones((config.nx, config.ny, config.nz), dtype=int)
-        return material, decode_segmented_2d(params, config)
+        M_dirs = decode_segmented_2d(params, config)
+        return material, M_dirs, np.ones_like(material, dtype=float)
 
     if config.optimization.parameterization in ("segmented_2d_hinge", "segmented_2d_hinge_guided"):
-        return decode_segmented_2d_hinge(params, config)
+        material, M_dirs = decode_segmented_2d_hinge(params, config)
+        return material, M_dirs, np.ones_like(material, dtype=float)
 
     if config.optimization.parameterization == "fact_hinge_panel":
-        return decode_fact_hinge_panel(params, config)
+        material, M_dirs = decode_fact_hinge_panel(params, config)
+        return material, M_dirs, np.ones_like(material, dtype=float)
 
     if config.optimization.parameterization == "fact_smooth_hinge_panel":
-        return decode_fact_smooth_hinge_panel(params, config)
+        material, M_dirs = decode_fact_smooth_hinge_panel(params, config)
+        return material, M_dirs, np.ones_like(material, dtype=float)
+
+    if config.optimization.parameterization == "fact_planar_passive_hinge_panel":
+        return decode_fact_planar_passive_hinge_panel(params, config)
 
     raise ValueError(f"Unknown parameterization: {config.optimization.parameterization}")
 
@@ -266,6 +291,57 @@ def decode_fact_smooth_hinge_panel(params: np.ndarray, config) -> tuple[np.ndarr
     return material, M_dirs
 
 
+def decode_fact_planar_passive_hinge_panel(params: np.ndarray, config) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Decode planar magnetization, passive material, and FACT hinge bands.
+
+    Parameter blocks:
+      1. planar x-z magnetization angle alpha per segment
+      2. hinge/notch strength per segment
+      3. magnetic activity per segment, where 0 means passive material
+
+    This separates three physical concepts that were previously tied together:
+    material existence, magnetic actuation, and voids for compliant bending.
+    """
+    params = np.asarray(params, dtype=float)
+    segment_shape = _segment_shape((config.nx, config.ny, config.nz), config.optimization.material_segment_size)
+    segment_count = int(np.prod(segment_shape))
+    if params.shape != (3 * segment_count,):
+        raise ValueError(f"fact_planar_passive_hinge_panel expects {3 * segment_count} params, got {params.shape}.")
+
+    alpha_raw = params[:segment_count].reshape(segment_shape)
+    hinge_raw = params[segment_count : 2 * segment_count].reshape(segment_shape)
+    activity_raw = params[2 * segment_count :].reshape(segment_shape)
+
+    roles, allowed = fact_segment_roles(config, segment_shape)
+    alpha = _smooth_segment_field(alpha_raw, roles, config, is_angle=True, lock_prefix=False)
+    hinge_strength = _smooth_segment_field(hinge_raw, roles, config, is_angle=False)
+    hinge_strength = np.clip(hinge_strength, 0.0, 1.0) * allowed
+
+    activity = _smooth_segment_field(activity_raw, roles, config, is_angle=False, lock_prefix=False)
+    activity = np.clip(activity / np.pi, 0.0, 1.0)
+    # Panels should not be forced to actuate. Hinge/transition zones may need
+    # higher magnetic activity to create bending moments.
+    activity = np.where(roles == 0, 0.35 * activity, activity)
+    activity = np.where(roles == 1, 0.65 * activity, activity)
+    activity = np.where(roles >= 2, np.maximum(activity, 0.20), activity)
+    # Keep material and magnetic actuation distinct: weakly active voxels are
+    # treated as passive support material instead of tiny actuators.
+    activity = np.where(activity < 0.08, 0.0, activity)
+
+    theta = _expand_segments(alpha, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
+    strength = _expand_segments(activity, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
+    M_dirs = planar_xz_angle_to_unit(theta)
+    material = _decode_fact_hinge_material(
+        hinge_strength,
+        roles,
+        (config.nx, config.ny, config.nz),
+        config.optimization.material_segment_size,
+        target_edge_y=config.target.edge_y_index,
+    )
+    strength = strength * material
+    return material, M_dirs, strength
+
+
 def fact_segment_roles(config, segment_shape: tuple[int, int, int]) -> tuple[np.ndarray, np.ndarray]:
     """Return semantic segment roles and maximum hinge strength.
 
@@ -313,6 +389,7 @@ def _smooth_segment_field(
     roles: np.ndarray,
     config,
     is_angle: bool,
+    lock_prefix: bool = True,
 ) -> np.ndarray:
     """Smooth segment fields along x while preserving hinge expressiveness."""
     out = np.asarray(values, dtype=float).copy()
@@ -326,7 +403,7 @@ def _smooth_segment_field(
     # Panels should behave like coherent bodies; hinges/transition zones may
     # change faster, but still through a filtered field rather than hard flips.
     out = _smooth_along_x(out, passes=4)
-    if flat_segments > 0:
+    if lock_prefix and flat_segments > 0:
         prefix_mean = np.mean(out[:flat_segments, :, :], axis=0, keepdims=True)
         out[:flat_segments, :, :] = prefix_mean
 

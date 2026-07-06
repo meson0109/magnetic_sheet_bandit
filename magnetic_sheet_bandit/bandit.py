@@ -12,6 +12,9 @@ import numpy as np
 from .visualization import make_target_positions, render_interactive_viewer, render_views
 
 
+ACTIVE_MAGNETIZATION_THRESHOLD = 0.08
+
+
 def sample_uniform(bounds: list[tuple[float, float]], rng: np.random.Generator, n: int = 1) -> np.ndarray:
     lows = np.array([b[0] for b in bounds], dtype=float)
     highs = np.array([b[1] for b in bounds], dtype=float)
@@ -601,12 +604,16 @@ def _result_B_magnitude(result: dict) -> float:
 def _write_voxel_design_csv(path: Path, result: dict) -> None:
     material = np.asarray(result["material"], dtype=int)
     M_dirs = np.asarray(result["magnetization_vectors"], dtype=float)
+    M_strength = np.asarray(result.get("magnetization_strength", np.ones_like(material, dtype=float)), dtype=float)
     initial = np.asarray(result["initial_positions"], dtype=float)
     final = np.asarray(result["final_positions"], dtype=float)
     target = _target_positions_from_result(result)
     full_params = np.asarray(result["params"], dtype=float)
     params = np.asarray(result.get("design_params", full_params), dtype=float)
     b_magnitude = _result_B_magnitude(result)
+    b_vec = np.asarray(result["config"]["magnetics"].get("B", [0.0, 0.0, b_magnitude]), dtype=float)
+    if np.linalg.norm(b_vec) <= 1e-12:
+        b_vec = np.asarray([0.0, 0.0, b_magnitude], dtype=float)
     config = result["config"]
     segment_size = tuple(config["optimization"].get("material_segment_size", [material.shape[0], material.shape[1], material.shape[2]]))
     segment_shape = tuple((size + step - 1) // step for size, step in zip(material.shape, segment_size))
@@ -626,6 +633,8 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
                 )
                 segment_id = int(np.ravel_multi_index(seg_xyz, segment_shape))
                 mx, my, mz = M_dirs[x, y, z]
+                strength = float(M_strength[x, y, z]) if material[x, y, z] > 0 else 0.0
+                torque = np.cross(np.asarray([mx, my, mz], dtype=float) * strength, b_vec)
                 mtheta = float(np.arctan2(my, mx))
                 mphi = float(np.arccos(np.clip(mz, -1.0, 1.0)))
                 theta_param = float(params[segment_id]) if has_segmented_params else np.nan
@@ -653,6 +662,11 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
                         mx,
                         my,
                         mz,
+                        strength,
+                        int(strength >= ACTIVE_MAGNETIZATION_THRESHOLD),
+                        torque[0],
+                        torque[1],
+                        torque[2],
                         mtheta,
                         mphi,
                         initial[x, y, z, 0],
@@ -672,7 +686,7 @@ def _write_voxel_design_csv(path: Path, result: dict) -> None:
         "material,is_hole,theta_param,phi_param,hole_param,actual_segment_hole_ratio,"
         "mechanism_role,"
         "B_magnitude,"
-        "Mx,My,Mz,Mtheta,Mphi,"
+        "Mx,My,Mz,magnetization_strength,is_magnetized,torque_x,torque_y,torque_z,Mtheta,Mphi,"
         "initial_x,initial_y,initial_z,final_x,final_y,final_z,target_x,target_y,target_z"
     )
     np.savetxt(path, np.asarray(rows, dtype=float), delimiter=",", header=header, comments="")

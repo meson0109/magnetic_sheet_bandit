@@ -38,13 +38,23 @@ class _FakeGenotype:
 
 
 class _FakeIndividual:
-    def __init__(self, individual_id: int, material: np.ndarray, Mtheta: np.ndarray, Mphi: np.ndarray) -> None:
+    def __init__(
+        self,
+        individual_id: int,
+        material: np.ndarray,
+        Mtheta: np.ndarray,
+        Mphi: np.ndarray,
+        Mpervol_scale: np.ndarray | None = None,
+    ) -> None:
         self.id = individual_id
         self.genotype = _FakeGenotype(tuple(material.shape))
+        if Mpervol_scale is None:
+            Mpervol_scale = np.ones_like(material, dtype=float)
         self.designParameters = {
             "material": material,
             "Mtheta": Mtheta,
             "Mphi": Mphi,
+            "Mpervol_scale": np.asarray(Mpervol_scale, dtype=float),
         }
         num_voxels = int(np.prod(material.shape))
         mapping = np.full(num_voxels, -1, dtype=int)
@@ -213,12 +223,21 @@ class LegacyVoxelyzeEvaluator:
         if not self.executable.is_file():
             raise FileNotFoundError(f"Voxelyze executable not found: {self.executable}")
 
-    def simulate(self, individual_id: int, M_dirs: np.ndarray, material: np.ndarray, timeout_s: int = 120) -> np.ndarray:
+    def simulate(
+        self,
+        individual_id: int,
+        M_dirs: np.ndarray,
+        material: np.ndarray,
+        M_strength: np.ndarray | None = None,
+        timeout_s: int = 120,
+    ) -> np.ndarray:
         Mtheta, Mphi = magnetization_vectors_to_legacy_angles(M_dirs, self.args.magnetization_direction)
-        individual = _FakeIndividual(individual_id, material, Mtheta, Mphi)
+        if M_strength is None:
+            M_strength = np.ones_like(material, dtype=float)
+        individual = _FakeIndividual(individual_id, material, Mtheta, Mphi, M_strength)
 
         self.write_voxelyze_file(self.args, self.sim, self.env, individual, str(self.workdir), self.run_name)
-        self.write_magnetic_profile(self.args, individual, str(self.workdir), self.run_name)
+        write_magnetic_profile_with_strength(self.args, individual, str(self.workdir), self.run_name)
 
         vxa_path = self.workdir / "voxelyzeFiles" / f"{self.run_name}--id_{individual_id:0{self.args.max_ind_1ex}d}.vxa"
         command = [str(self.executable), "-f", str(vxa_path), "-B_ext", str(self.args.quasi_static_B_magnitude)]
@@ -258,3 +277,65 @@ class LegacyVoxelyzeEvaluator:
             time.sleep(0.2)
         names = "\n".join(str(path) for path in candidates)
         raise TimeoutError(f"Voxelyze did not produce an output XML. Tried:\n{names}")
+
+
+def write_magnetic_profile_with_strength(args, individual, run_directory: str, run_name: str) -> None:
+    """Write magnetic profile with per-voxel magnetization strength.
+
+    The legacy helper supports per-voxel MperVol only through material types.
+    Here we keep structural material IDs unchanged and write VoxelMpervol
+    directly from an additional Mpervol_scale field. This lets a voxel contain
+    material but contribute no magnetic actuation.
+    """
+    is_3d = 0 if args.magnetization_direction == "2D" else 1
+    path = Path(run_directory) / "voxelyzeFiles" / f"{run_name}--id_{str(individual.id).zfill(args.max_ind_1ex)}_M.xml"
+    Mtheta = individual.designParameters["Mtheta"]
+    Mphi = individual.designParameters["Mphi"]
+    scale = np.asarray(individual.designParameters.get("Mpervol_scale", np.ones_like(Mtheta)), dtype=float)
+
+    with path.open("w", encoding="ISO-8859-1") as f:
+        f.write(
+            "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n"
+            "<VoxelMProfile Version=\"1.0\">\n"
+            f"<ControllerType>{args.controller_type}</ControllerType>\n"
+            f"<StaticBMag>{args.quasi_static_B_magnitude}</StaticBMag>\n"
+            f"<MperVol>{args.M_pervol}</MperVol>\n"
+            f"<KinEThreshold>{args.KinEThreshold}</KinEThreshold>\n"
+            f"<IsMagForceOn>{args.IsMagForceOn}</IsMagForceOn>\n"
+            f"<SavePosition>{args.save_position}</SavePosition>\n"
+            f"<SaveOrientation>{args.save_orientation}</SaveOrientation>\n"
+            f"<SaveVelocity>{args.save_velocity}</SaveVelocity>\n"
+            f"<SaveAngVel>{args.save_angular_velocity}</SaveAngVel>\n"
+            f"<SaveStrainEnergy>{args.save_strain_energy}</SaveStrainEnergy>\n"
+            f"<SaveKineticEnergy>{args.save_kinetic_energy}</SaveKineticEnergy>\n"
+            f"<SavePressure>{args.save_pressure}</SavePressure>\n"
+            f"<SaveForce>{args.save_force}</SaveForce>\n"
+            "<CaseMaxCOMZPos>0</CaseMaxCOMZPos>\n"
+            f"<CaseMaxMinPosZ>{args.CaseMaxMinPosZ}</CaseMaxMinPosZ>\n"
+            f"<Is3D>{is_3d}</Is3D>\n"
+            f"<IsRecordVideo>{args.record_video}</IsRecordVideo>\n"
+            f"<IsCreateHistory>{args.create_history}</IsCreateHistory>\n"
+            f"<HistoryBW>{args.history_bandwidth}</HistoryBW>\n"
+            f"<VideoBW>{args.video_bandwidth}</VideoBW>\n"
+            "<VoxelMagnetizations>\n"
+        )
+        vox_counter = 0
+        for z in range(individual.genotype.orig_size_xyz[2]):
+            for y in range(individual.genotype.orig_size_xyz[1]):
+                for x in range(individual.genotype.orig_size_xyz[0]):
+                    theta = Mtheta[x, y, z]
+                    phi = Mphi[x, y, z]
+                    M = np.array([math.cos(theta) * math.sin(phi), math.sin(theta) * math.sin(phi), math.cos(phi)])
+                    vox_idx = individual.mappingGlobal2Voxelyze[vox_counter]
+                    if vox_idx != -1:
+                        m_pervol = float(args.M_pervol) * float(np.clip(scale[x, y, z], 0.0, 1.0))
+                        f.write(
+                            f"<VoxelNum{vox_idx}>\n"
+                            f"<VoxelMpervol>{m_pervol}</VoxelMpervol>\n"
+                            f"<VoxelMx>{M[0]}</VoxelMx>\n"
+                            f"<VoxelMy>{M[1]}</VoxelMy>\n"
+                            f"<VoxelMz>{M[2]}</VoxelMz>\n"
+                            f"</VoxelNum{vox_idx}>\n"
+                        )
+                    vox_counter += 1
+        f.write("</VoxelMagnetizations>\n</VoxelMProfile>\n")

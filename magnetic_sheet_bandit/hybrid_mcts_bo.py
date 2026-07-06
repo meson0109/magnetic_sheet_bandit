@@ -390,6 +390,7 @@ def _apply_operator(
     operator: str,
 ) -> np.ndarray:
     has_field_param = len(bounds) == 3 * segment_count + 1
+    planar_passive_layout = _is_planar_passive_layout(bounds, segment_count)
     if segment_count <= 0:
         return _global_gaussian_mutation(params, bounds, rng, scale=0.10)
 
@@ -398,19 +399,21 @@ def _apply_operator(
 
     if operator == "local_phi_refine":
         for segment in active_segments:
-            idx = segment_count + int(segment)
+            idx = int(segment) if planar_passive_layout else segment_count + int(segment)
             _jitter_param(params, bounds, idx, rng, scale=0.18)
         return params
 
     if operator == "local_hole_refine":
         for segment in active_segments:
-            idx = 2 * segment_count + int(segment)
+            idx = segment_count + int(segment) if planar_passive_layout else 2 * segment_count + int(segment)
             _jitter_param(params, bounds, idx, rng, scale=0.10)
         return params
 
     if operator == "local_mag_flip":
         for segment in active_segments:
-            if rng.random() < 0.65:
+            if planar_passive_layout:
+                _jitter_param(params, bounds, int(segment), rng, scale=0.28)
+            elif rng.random() < 0.65:
                 params[int(segment)] = -params[int(segment)]
             else:
                 _jitter_param(params, bounds, int(segment), rng, scale=0.35)
@@ -427,15 +430,35 @@ def _apply_operator(
     if operator == "mixed_local_refine":
         for segment in active_segments:
             seg = int(segment)
-            _jitter_param(params, bounds, segment_count + seg, rng, scale=0.20)
-            _jitter_param(params, bounds, 2 * segment_count + seg, rng, scale=0.07)
-            if rng.random() < 0.25:
+            if planar_passive_layout:
+                _jitter_param(params, bounds, seg, rng, scale=0.20)
+                _jitter_param(params, bounds, segment_count + seg, rng, scale=0.08)
+                if rng.random() < 0.35:
+                    _jitter_param(params, bounds, 2 * segment_count + seg, rng, scale=0.12)
+            else:
+                _jitter_param(params, bounds, segment_count + seg, rng, scale=0.20)
+                _jitter_param(params, bounds, 2 * segment_count + seg, rng, scale=0.07)
+            if (not planar_passive_layout) and rng.random() < 0.25:
                 params[seg] = -params[seg]
         if has_field_param and rng.random() < 0.45:
             _jitter_param(params, bounds, len(bounds) - 1, rng, scale=0.08)
         return params
 
     return _global_gaussian_mutation(params, bounds, rng, scale=0.08)
+
+
+def _is_planar_passive_layout(bounds: list[tuple[float, float]], segment_count: int) -> bool:
+    if segment_count <= 0 or len(bounds) < 3 * segment_count:
+        return False
+    first_low, first_high = bounds[0]
+    second_low, second_high = bounds[segment_count]
+    third_low, third_high = bounds[2 * segment_count]
+    return (
+        first_low <= -3.0
+        and first_high >= 3.0
+        and 0.0 <= second_low <= second_high <= 1.0
+        and 0.0 <= third_low <= third_high <= 1.0
+    )
 
 
 def _global_gaussian_mutation(

@@ -10,7 +10,7 @@ import numpy as np
 from .config import ExperimentConfig
 from .geometry import build_sheet_geometry, extract_target_edge, voxel_positions
 from .legacy_voxelyze import LegacyVoxelyzeEvaluator
-from .magnetization import compute_magnetization_roughness, decode_design
+from .magnetization import compute_magnetization_roughness, decode_design_with_strength
 from .reward import (
     compute_curvature_mismatch,
     compute_position_error,
@@ -40,7 +40,7 @@ class MagneticSheetEvaluator:
         design_params = self._design_params(params)
         occupancy = build_sheet_geometry(config.nx, config.ny, config.nz)
         initial_positions = voxel_positions(occupancy, config.geometry.voxel_size)
-        material, M_dirs = decode_design(design_params, config)
+        material, M_dirs, M_strength = decode_design_with_strength(design_params, config)
         z_target = make_target(
             kind=config.target.kind,
             nx=config.nx,
@@ -62,12 +62,13 @@ class MagneticSheetEvaluator:
                 M_dirs,
                 invalid_reason,
                 config,
+                M_strength,
             )
 
         if self.backend == "mock":
-            final_positions = self._mock_deformation(initial_positions, M_dirs, material)
+            final_positions = self._mock_deformation(initial_positions, M_dirs, material, M_strength)
         elif self.backend == "voxelyze":
-            final_positions = self._voxelyze_deformation(initial_positions, M_dirs, material, config)
+            final_positions = self._voxelyze_deformation(initial_positions, M_dirs, material, M_strength, config)
         else:
             raise ValueError(f"Unknown backend: {self.backend}")
 
@@ -82,6 +83,7 @@ class MagneticSheetEvaluator:
                 M_dirs,
                 invalid_reason,
                 config,
+                M_strength,
             )
 
         edge = extract_target_edge(final_positions, config.target.edge_y_index)
@@ -104,7 +106,7 @@ class MagneticSheetEvaluator:
         curvature_mismatch = compute_curvature_mismatch(z_sim, z_target, config.target.amplitude)
         shape_error += config.reward.slope_mismatch_weight * slope_mismatch
         shape_error += config.reward.curvature_mismatch_weight * curvature_mismatch
-        roughness = compute_magnetization_roughness(M_dirs)
+        roughness = compute_magnetization_roughness(M_dirs * M_strength[..., None])
         strain_penalty = 0.0
         reward = compute_reward(
             shape_error,
@@ -133,6 +135,7 @@ class MagneticSheetEvaluator:
             "target_positions": target_positions,
             "position_error_profile": position_error_profile,
             "magnetization_vectors": M_dirs,
+            "magnetization_strength": M_strength,
             "material": material,
             "invalid_reason": None,
             "config": asdict(config),
@@ -159,14 +162,17 @@ class MagneticSheetEvaluator:
         M_dirs: np.ndarray,
         invalid_reason: str,
         config: ExperimentConfig,
+        M_strength: np.ndarray | None = None,
     ) -> dict[str, Any]:
+        if M_strength is None:
+            M_strength = np.ones_like(material, dtype=float)
         edge = extract_target_edge(initial_positions, config.target.edge_y_index)
         return {
             "reward": -10.0,
             "shape_error": 10.0,
             "slope_mismatch": 0.0,
             "curvature_mismatch": 0.0,
-            "roughness": compute_magnetization_roughness(M_dirs),
+            "roughness": compute_magnetization_roughness(M_dirs * M_strength[..., None]),
             "strain_penalty": 0.0,
             "max_strain": 0.0,
             "params": np.asarray(params, dtype=float),
@@ -179,6 +185,7 @@ class MagneticSheetEvaluator:
             "target_positions": target_positions,
             "position_error_profile": None,
             "magnetization_vectors": M_dirs,
+            "magnetization_strength": M_strength,
             "material": material,
             "invalid_reason": invalid_reason,
             "config": asdict(config),
@@ -198,14 +205,20 @@ class MagneticSheetEvaluator:
         target_positions[:, :, :, 2] = z_target[:, None, None]
         return target_positions
 
-    def _mock_deformation(self, initial_positions: np.ndarray, M_dirs: np.ndarray, material: np.ndarray) -> np.ndarray:
+    def _mock_deformation(
+        self,
+        initial_positions: np.ndarray,
+        M_dirs: np.ndarray,
+        material: np.ndarray,
+        M_strength: np.ndarray,
+    ) -> np.ndarray:
         """Fast placeholder model used only to debug the optimization loop."""
         final_positions = initial_positions.copy()
         nx, ny, nz, _ = M_dirs.shape
 
         # A simple surrogate: external B is +z, so in-plane mx/my create bending.
         # This is not physical Voxelyze simulation; it just makes reward non-trivial.
-        weighted = M_dirs[:, :, :, 0] * material
+        weighted = M_dirs[:, :, :, 0] * material * M_strength
         denom = np.maximum(material.sum(axis=(1, 2)), 1)
         column_signal = weighted.sum(axis=(1, 2)) / denom
         column_signal -= np.mean(column_signal)
@@ -219,7 +232,14 @@ class MagneticSheetEvaluator:
             final_positions[i, :, :, 2] += z_deflection[i]
         return final_positions
 
-    def _voxelyze_deformation(self, initial_positions: np.ndarray, M_dirs: np.ndarray, material: np.ndarray, config: ExperimentConfig) -> np.ndarray:
+    def _voxelyze_deformation(
+        self,
+        initial_positions: np.ndarray,
+        M_dirs: np.ndarray,
+        material: np.ndarray,
+        M_strength: np.ndarray,
+        config: ExperimentConfig,
+    ) -> np.ndarray:
         if not self.runner.check_available():
             raise FileNotFoundError("Voxelyze backend requested, but bin/voxelyze is missing.")
 
@@ -232,7 +252,7 @@ class MagneticSheetEvaluator:
             )
 
         self._eval_counter += 1
-        return self._legacy_voxelyze.simulate(self._eval_counter, M_dirs, material)
+        return self._legacy_voxelyze.simulate(self._eval_counter, M_dirs, material, M_strength)
 
 
 def validate_material(material: np.ndarray, config: ExperimentConfig) -> str | None:

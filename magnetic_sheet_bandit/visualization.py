@@ -7,6 +7,9 @@ import json
 import numpy as np
 
 
+ACTIVE_MAGNETIZATION_THRESHOLD = 0.08
+
+
 VIEW_SPECS = {
     "sideXZ": (0, -90),
     "side2XZ": (0, 90),
@@ -117,7 +120,12 @@ def _viewer_payload(result: dict, title: str) -> dict:
     final = np.asarray(result["final_positions"], dtype=float)
     target = np.asarray(result.get("target_positions"), dtype=float)
     M_dirs = np.asarray(result["magnetization_vectors"], dtype=float)
+    M_strength = np.asarray(result.get("magnetization_strength", np.ones_like(material, dtype=float)), dtype=float)
     config = result["config"]
+    b_vec = np.asarray(config["magnetics"].get("B", [0.0, 0.0, result.get("B_magnitude", 0.0)]), dtype=float)
+    if np.linalg.norm(b_vec) <= 1e-12:
+        b_vec = np.asarray([0.0, 0.0, result.get("B_magnitude", 0.0)], dtype=float)
+    b_unit = b_vec / max(float(np.linalg.norm(b_vec)), 1e-12)
     segment_size = tuple(config["optimization"].get("material_segment_size", [material.shape[0], material.shape[1], material.shape[2]]))
     segment_shape = tuple((size + step - 1) // step for size, step in zip(material.shape, segment_size))
 
@@ -136,6 +144,8 @@ def _viewer_payload(result: dict, title: str) -> dict:
                 is_material = int(material[x, y, z]) > 0
                 point = final[x, y, z] if is_material else initial[x, y, z]
                 mx, my, mz = M_dirs[x, y, z]
+                strength = float(M_strength[x, y, z]) if is_material else 0.0
+                torque = np.cross(np.asarray([mx, my, mz], dtype=float) * strength, b_vec)
                 voxels.append(
                     {
                         "x": float(point[0]),
@@ -150,18 +160,32 @@ def _viewer_payload(result: dict, title: str) -> dict:
                         "mx": float(mx),
                         "my": float(my),
                         "mz": float(mz),
+                        "m_strength": strength,
+                        "tx": float(torque[0]),
+                        "ty": float(torque[1]),
+                        "tz": float(torque[2]),
                     }
                 )
-                if is_material:
+                if is_material and strength >= ACTIVE_MAGNETIZATION_THRESHOLD:
                     acc = arrow_acc.setdefault(
                         segment_id,
-                        {"count": 0, "pos": np.zeros(3, dtype=float), "vec": np.zeros(3, dtype=float), "role": role},
+                        {
+                            "count": 0,
+                            "pos": np.zeros(3, dtype=float),
+                            "vec": np.zeros(3, dtype=float),
+                            "torque": np.zeros(3, dtype=float),
+                            "role": role,
+                            "strength": 0.0,
+                        },
                     )
                     acc["count"] = int(acc["count"]) + 1
                     acc["pos"] = np.asarray(acc["pos"]) + final[x, y, z]
-                    acc["vec"] = np.asarray(acc["vec"]) + M_dirs[x, y, z]
+                    acc["vec"] = np.asarray(acc["vec"]) + M_dirs[x, y, z] * strength
+                    acc["torque"] = np.asarray(acc["torque"]) + torque
+                    acc["strength"] = float(acc["strength"]) + strength
 
     arrows = []
+    torque_arrows = []
     for segment_id, acc in arrow_acc.items():
         count = int(acc["count"])
         if count <= 0:
@@ -183,8 +207,26 @@ def _viewer_payload(result: dict, title: str) -> dict:
                 "segment": int(segment_id),
                 "role": int(acc["role"]),
                 "count": count,
+                "strength": float(acc["strength"]) / count,
             }
         )
+        torque = np.asarray(acc["torque"], dtype=float) / count
+        torque_norm = float(np.linalg.norm(torque))
+        if torque_norm > 1e-12:
+            torque = torque / torque_norm
+            torque_arrows.append(
+                {
+                    "x": float(pos[0]),
+                    "y": float(pos[1]),
+                    "z": float(pos[2]),
+                    "mx": float(torque[0]),
+                    "my": float(torque[1]),
+                    "mz": float(torque[2]),
+                    "segment": int(segment_id),
+                    "role": int(acc["role"]),
+                    "count": count,
+                }
+            )
 
     active_target = target[material > 0] if target.size else np.zeros((0, 3))
     return {
@@ -193,9 +235,12 @@ def _viewer_payload(result: dict, title: str) -> dict:
         "shape_error": float(result["shape_error"]),
         "B_magnitude": float(result.get("B_magnitude", result["config"]["magnetics"]["B"][2])),
         "parameterization": config["optimization"]["parameterization"],
+        "B_vector": [float(v) for v in b_vec],
+        "B_unit": [float(v) for v in b_unit],
         "role_names": role_names,
         "voxels": voxels,
         "arrows": arrows,
+        "torque_arrows": torque_arrows,
         "target": [[float(v) for v in row] for row in active_target.reshape((-1, 3))],
     }
 
@@ -255,6 +300,8 @@ def _viewer_html(payload_json: str) -> str:
   </header>
   <div id="toolbar">
     <button id="toggleArrows" class="active">显示磁化箭头</button>
+    <button id="toggleTorque" class="active">显示力矩 M×B</button>
+    <button id="toggleB" class="active">显示外磁场 B</button>
     <button id="toggleTarget" class="active">显示目标点</button>
     <button id="resetView">重置视角</button>
     <label>绕 z 轴旋转 <input id="yaw" type="range" min="-180" max="180" value="-45"></label>
@@ -264,10 +311,10 @@ def _viewer_html(payload_json: str) -> str:
   <canvas id="view"></canvas>
   <script>
     const DATA = {payload_json};
-    const colors = {{0:"#3b5bdb",1:"#4f9d69",2:"#f2a93b",3:"#d9480f",hole:"#b9b9b9",target:"#c7254e",arrow:"#111827"}};
+    const colors = {{0:"#3b5bdb",1:"#4f9d69",2:"#f2a93b",3:"#d9480f",hole:"#b9b9b9",target:"#c7254e",arrow:"#111827",torque:"#7b2cbf",bfield:"#0b7285"}};
     const canvas = document.getElementById("view");
     const ctx = canvas.getContext("2d");
-    let showArrows = true, showTarget = true;
+    let showArrows = true, showTorque = true, showB = true, showTarget = true;
     let yaw = -45 * Math.PI / 180, pitch = 25 * Math.PI / 180;
     let dragging = false, lastX = 0, lastY = 0;
 
@@ -279,7 +326,10 @@ def _viewer_html(payload_json: str) -> str:
        <span class="chip"><span class="swatch" style="background:${{colors[1]}}"></span>panel</span>
        <span class="chip"><span class="swatch" style="background:${{colors[2]}}"></span>transition</span>
        <span class="chip"><span class="swatch" style="background:${{colors[3]}}"></span>hinge</span>
-       <span class="chip"><span class="swatch" style="background:${{colors.hole}}"></span>hole</span>`;
+       <span class="chip"><span class="swatch" style="background:${{colors.hole}}"></span>hole</span>
+       <span class="chip"><span class="swatch" style="background:${{colors.arrow}}"></span>M</span>
+       <span class="chip"><span class="swatch" style="background:${{colors.torque}}"></span>M×B</span>
+       <span class="chip"><span class="swatch" style="background:${{colors.bfield}}"></span>B</span>`;
 
     function resize() {{
       const dpr = window.devicePixelRatio || 1;
@@ -312,11 +362,11 @@ def _viewer_html(payload_json: str) -> str:
       return {{x: canvas.clientWidth/2 + q.x*scale, y: canvas.clientHeight/2 - q.y*scale, z:q.z, scale}};
     }}
 
-    function drawArrow(from, vec, len) {{
+    function drawArrow(from, vec, len, color, width=1.7) {{
       const a = project(from);
       const to = {{x: from.x + vec.mx*len, y: from.y + vec.my*len, z: from.z + vec.mz*len}};
       const b = project(to);
-      ctx.strokeStyle = colors.arrow; ctx.fillStyle = colors.arrow; ctx.lineWidth = 1.7;
+      ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = width;
       ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
       const ang = Math.atan2(b.y-a.y,b.x-a.x);
       ctx.beginPath();
@@ -345,11 +395,23 @@ def _viewer_html(payload_json: str) -> str:
       }}
       if (showArrows) {{
         const len = radius * 0.095;
-        DATA.arrows.forEach(a => drawArrow({{x:a.x,y:a.y,z:a.z}}, a, len));
+        DATA.arrows.forEach(a => drawArrow({{x:a.x,y:a.y,z:a.z}}, a, len, colors.arrow, 1.7));
+      }}
+      if (showTorque) {{
+        const len = radius * 0.085;
+        DATA.torque_arrows.forEach(a => drawArrow({{x:a.x,y:a.y,z:a.z}}, a, len, colors.torque, 1.5));
+      }}
+      if (showB) {{
+        const len = radius * 0.24;
+        const b = DATA.B_unit || [0,0,1];
+        const from = {{x:center.x - b[0]*len*0.55, y:center.y - b[1]*len*0.55, z:center.z - b[2]*len*0.55}};
+        drawArrow(from, {{mx:b[0], my:b[1], mz:b[2]}}, len, colors.bfield, 3.0);
       }}
     }}
 
     document.getElementById("toggleArrows").onclick = (e) => {{ showArrows = !showArrows; e.target.classList.toggle("active", showArrows); draw(); }};
+    document.getElementById("toggleTorque").onclick = (e) => {{ showTorque = !showTorque; e.target.classList.toggle("active", showTorque); draw(); }};
+    document.getElementById("toggleB").onclick = (e) => {{ showB = !showB; e.target.classList.toggle("active", showB); draw(); }};
     document.getElementById("toggleTarget").onclick = (e) => {{ showTarget = !showTarget; e.target.classList.toggle("active", showTarget); draw(); }};
     document.getElementById("resetView").onclick = () => {{ yaw=-45*Math.PI/180; pitch=25*Math.PI/180; document.getElementById("yaw").value=-45; document.getElementById("pitch").value=25; draw(); }};
     document.getElementById("yaw").oninput = (e) => {{ yaw = Number(e.target.value)*Math.PI/180; draw(); }};
