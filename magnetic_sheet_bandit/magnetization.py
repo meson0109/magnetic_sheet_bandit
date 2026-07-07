@@ -400,6 +400,7 @@ def decode_articulated_planar_hinge_panel(params: np.ndarray, config) -> tuple[n
     activity = activity * actuator_weight
     activity = np.where(core_hinge, np.minimum(activity, 0.06 * hinge_weight), activity)
     activity = np.where(activity < 0.08, 0.0, activity)
+    alpha, activity = _cohere_articulated_panel_blocks(alpha, activity, roles, role_probs)
 
     theta = _expand_segments(alpha, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
     strength = _expand_segments(activity, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
@@ -413,6 +414,64 @@ def decode_articulated_planar_hinge_panel(params: np.ndarray, config) -> tuple[n
     )
     strength = strength * material
     return material, M_dirs, strength
+
+
+def _cohere_articulated_panel_blocks(
+    alpha: np.ndarray,
+    activity: np.ndarray,
+    roles: np.ndarray,
+    role_probs: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Make each articulated panel act as a coherent magnetic block.
+
+    The target-aware roles still decide where hinges may occur, but columns
+    between hinge cores should not behave like many independent actuators.
+    This encodes the panel-hinge mechanism directly: hinges separate panels,
+    while each panel carries a mostly uniform magnetic moment.
+    """
+    alpha_out = np.asarray(alpha, dtype=float).copy()
+    activity_out = np.asarray(activity, dtype=float).copy()
+    if alpha_out.shape[0] == 0:
+        return alpha_out, activity_out
+
+    hinge_core = (roles >= 3) | (role_probs[..., 2] > 0.48)
+    sx, sy, sz = alpha_out.shape
+    for z in range(sz):
+        y_indices = range(sy)
+        # Segment roles are usually constant across y, but this remains valid
+        # if a later parameterization allows width-wise variation.
+        separators = np.any(hinge_core[:, :, z], axis=1)
+        start = 0
+        while start < sx:
+            while start < sx and separators[start]:
+                start += 1
+            end = start
+            while end < sx and not separators[end]:
+                end += 1
+            if end <= start:
+                continue
+            block = slice(start, end)
+            for y in y_indices:
+                weights = np.clip(
+                    role_probs[block, y, z, 0] + 0.7 * role_probs[block, y, z, 1],
+                    0.0,
+                    1.0,
+                )
+                if float(np.sum(weights)) <= 1e-12:
+                    continue
+                angles = alpha_out[block, y, z]
+                mean_sin = float(np.sum(np.sin(angles) * weights))
+                mean_cos = float(np.sum(np.cos(angles) * weights))
+                block_angle = np.arctan2(mean_sin, mean_cos)
+                block_activity = float(np.mean(activity_out[block, y, z]))
+                alpha_out[block, y, z] = 0.85 * block_angle + 0.15 * alpha_out[block, y, z]
+                activity_out[block, y, z] = 0.90 * block_activity + 0.10 * activity_out[block, y, z]
+            start = end
+
+    alpha_out = (alpha_out + np.pi) % (2.0 * np.pi) - np.pi
+    activity_out = np.where(hinge_core, np.minimum(activity_out, 0.04 * role_probs[..., 2]), activity_out)
+    activity_out = np.where(activity_out < 0.08, 0.0, activity_out)
+    return alpha_out, activity_out
 
 
 def learned_articulated_segment_roles(
