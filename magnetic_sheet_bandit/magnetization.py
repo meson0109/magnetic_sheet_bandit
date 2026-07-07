@@ -375,15 +375,15 @@ def decode_articulated_planar_hinge_panel(params: np.ndarray, config) -> tuple[n
     hinge_zone = role_probs[..., 1] + role_probs[..., 2] > 0.45
     core_hinge = role_probs[..., 2] > 0.45
 
-    # Magnetization is planar, but it is only physically active where the
-    # target has a slope discontinuity. Panels can carry material without being
-    # active magnetic actuators.
+    # Magnetization is planar and interpreted as panel actuation. Hinges are
+    # primarily compliant joints: they may contain notches, but their magnetic
+    # activity is kept weak so the joint does not fight the neighboring panels.
     alpha = _smooth_segment_field(alpha_raw, roles, config, is_angle=True, lock_prefix=False)
     if np.any(hinge_zone):
         raw_alpha = np.unwrap(alpha_raw, axis=0)
-        hinge_weight = role_probs[..., 2]
         transition_weight = role_probs[..., 1]
-        local_weight = np.clip(0.15 + 0.45 * hinge_weight + 0.25 * transition_weight, 0.0, 0.75)
+        panel_weight = role_probs[..., 0]
+        local_weight = np.clip(0.35 * transition_weight + 0.18 * panel_weight, 0.0, 0.55)
         alpha = (1.0 - local_weight) * alpha + local_weight * raw_alpha
         alpha = (alpha + np.pi) % (2.0 * np.pi) - np.pi
 
@@ -396,9 +396,9 @@ def decode_articulated_planar_hinge_panel(params: np.ndarray, config) -> tuple[n
     panel_weight = role_probs[..., 0]
     transition_weight = role_probs[..., 1]
     hinge_weight = role_probs[..., 2]
-    activity = activity * (0.35 * transition_weight + hinge_weight)
-    activity = np.where(roles == 1, 0.0, activity)
-    activity = np.where(core_hinge, np.maximum(activity, 0.22 * hinge_weight), activity)
+    actuator_weight = 0.90 * panel_weight + 0.70 * transition_weight + 0.08 * hinge_weight
+    activity = activity * actuator_weight
+    activity = np.where(core_hinge, np.minimum(activity, 0.06 * hinge_weight), activity)
     activity = np.where(activity < 0.08, 0.0, activity)
 
     theta = _expand_segments(alpha, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
