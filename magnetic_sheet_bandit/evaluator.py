@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from dataclasses import replace
 from pathlib import Path
+import subprocess
 from typing import Any
 
 import numpy as np
@@ -68,7 +69,32 @@ class MagneticSheetEvaluator:
         if self.backend == "mock":
             final_positions = self._mock_deformation(initial_positions, M_dirs, material, M_strength)
         elif self.backend == "voxelyze":
-            final_positions = self._voxelyze_deformation(initial_positions, M_dirs, material, M_strength, config)
+            try:
+                final_positions = self._voxelyze_deformation(initial_positions, M_dirs, material, M_strength, config)
+            except subprocess.TimeoutExpired:
+                return self._invalid_result(
+                    params,
+                    initial_positions,
+                    z_target,
+                    target_positions,
+                    material,
+                    M_dirs,
+                    "voxelyze_timeout",
+                    config,
+                    M_strength,
+                )
+            except RuntimeError as exc:
+                return self._invalid_result(
+                    params,
+                    initial_positions,
+                    z_target,
+                    target_positions,
+                    material,
+                    M_dirs,
+                    f"voxelyze_failed:{str(exc).splitlines()[0][:80]}",
+                    config,
+                    M_strength,
+                )
         else:
             raise ValueError(f"Unknown backend: {self.backend}")
 

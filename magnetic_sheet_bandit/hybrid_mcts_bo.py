@@ -651,9 +651,11 @@ def _update_archive(archive: list[ArchiveItem], archive_size: int) -> list[Archi
         if len(selected) >= archive_size:
             break
     if len(selected) < archive_size:
+        selected_ids = {id(item) for item in selected}
         for idx in order:
-            if archive[idx] not in selected:
+            if id(archive[idx]) not in selected_ids:
                 selected.append(archive[idx])
+                selected_ids.add(id(archive[idx]))
             if len(selected) >= archive_size:
                 break
     return selected
