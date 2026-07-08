@@ -180,7 +180,7 @@ def decode_design_with_strength(params: np.ndarray, config) -> tuple[np.ndarray,
     if config.optimization.parameterization == "fact_planar_passive_hinge_panel":
         return decode_fact_planar_passive_hinge_panel(params, config)
 
-    if config.optimization.parameterization == "articulated_planar_hinge_panel":
+    if config.optimization.parameterization in ("articulated_planar_hinge_panel", "articulated_width_hinge_panel"):
         return decode_articulated_planar_hinge_panel(params, config)
 
     raise ValueError(f"Unknown parameterization: {config.optimization.parameterization}")
@@ -244,13 +244,22 @@ def decode_fact_hinge_panel(params: np.ndarray, config) -> tuple[np.ndarray, np.
     raw_hinge_strength = params[2 * segment_count :].reshape(segment_shape)
     roles, allowed = fact_segment_roles(config, segment_shape)
     hinge_strength = np.minimum(raw_hinge_strength, allowed)
-    material = _decode_fact_hinge_material(
-        hinge_strength,
-        roles,
-        (config.nx, config.ny, config.nz),
-        config.optimization.material_segment_size,
-        target_edge_y=config.target.edge_y_index,
-    )
+    if config.optimization.parameterization == "articulated_width_hinge_panel":
+        material = _decode_width_aware_hinge_material(
+            hinge_strength,
+            roles,
+            role_probs,
+            (config.nx, config.ny, config.nz),
+            config.optimization.material_segment_size,
+        )
+    else:
+        material = _decode_fact_hinge_material(
+            hinge_strength,
+            roles,
+            (config.nx, config.ny, config.nz),
+            config.optimization.material_segment_size,
+            target_edge_y=config.target.edge_y_index,
+        )
     return material, M_dirs
 
 
@@ -668,6 +677,71 @@ def _smooth_along_x(values: np.ndarray, passes: int = 1) -> np.ndarray:
         padded = np.pad(out, ((1, 1), (0, 0), (0, 0)), mode="edge")
         out = 0.25 * padded[:-2, :, :] + 0.5 * padded[1:-1, :, :] + 0.25 * padded[2:, :, :]
     return out
+
+
+def _decode_width_aware_hinge_material(
+    hinge_strength_segments: np.ndarray,
+    roles: np.ndarray,
+    role_probs: np.ndarray,
+    size_xyz: tuple[int, int, int],
+    segment_size_xyz: tuple[int, int, int],
+) -> np.ndarray:
+    """Decode local notches across sheet width instead of full-row hinges.
+
+    The articulated row-wise grammar treats an entire width column as panel,
+    transition, or hinge. That is too coarse for a five-voxel-wide sheet: the
+    physically useful compliant feature is often a local center notch while
+    both side rails remain connected. This decoder keeps panel segments intact,
+    keeps the two width rails intact, and only lets transition/hinge segments
+    remove interior width voxels requested by the learned hinge field.
+    """
+    material = np.ones(size_xyz, dtype=int)
+    nx, ny, nz = size_xyz
+    sx, sy, sz = segment_size_xyz
+    if ny <= 2:
+        return material
+
+    interior_y = list(range(1, ny - 1))
+    center = 0.5 * (ny - 1)
+    # Prefer center notches but allow the optimizer to choose an off-center
+    # local hinge when the learned hinge field is confident.
+    center_prior = np.asarray([1.0 - min(abs(y - center) / max(center, 1.0), 1.0) for y in interior_y])
+
+    for seg_x in range(hinge_strength_segments.shape[0]):
+        x0 = seg_x * sx
+        x1 = min((seg_x + 1) * sx, nx)
+        cut_x0, cut_x1 = _interior_cut_span(x0, x1)
+        for seg_z in range(hinge_strength_segments.shape[2]):
+            z0 = seg_z * sz
+            z1 = min((seg_z + 1) * sz, nz)
+            local_scores: list[tuple[float, int]] = []
+            for y in interior_y:
+                seg_y = min(y // sy, hinge_strength_segments.shape[1] - 1)
+                role = int(roles[seg_x, seg_y, seg_z])
+                if role < 2:
+                    continue
+                hinge_prob = float(role_probs[seg_x, seg_y, seg_z, 2])
+                transition_prob = float(role_probs[seg_x, seg_y, seg_z, 1])
+                request = float(np.clip(hinge_strength_segments[seg_x, seg_y, seg_z], 0.0, 1.0))
+                width_bias = 0.55 + 0.45 * float(center_prior[interior_y.index(y)])
+                score = request * (0.45 * transition_prob + 1.0 * hinge_prob) * width_bias
+                local_scores.append((score, y))
+
+            if not local_scores:
+                continue
+            local_scores.sort(reverse=True)
+            # A five-voxel-wide sheet can survive one or two interior notches,
+            # but not a full-width deletion. This is a topology grammar rule,
+            # not a reward penalty.
+            max_remove = min(2, len(interior_y))
+            selected = [y for score, y in local_scores[:max_remove] if score >= 0.16]
+            if not selected:
+                continue
+            for y in selected:
+                material[cut_x0:cut_x1, y, z0:z1] = 0
+
+    _fill_panel_boundaries(material)
+    return _keep_largest_component(material)
 
 
 def _decode_fact_hinge_material(

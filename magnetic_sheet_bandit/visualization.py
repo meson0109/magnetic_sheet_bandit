@@ -248,7 +248,10 @@ def _viewer_payload(result: dict, title: str) -> dict:
 def _fact_roles_for_viewer(result: dict, segment_shape: tuple[int, int, int]) -> tuple[np.ndarray, dict[str, str]]:
     config = result["config"]
     parameterization = str(config["optimization"].get("parameterization", ""))
-    if parameterization.startswith("fact_") or parameterization == "articulated_planar_hinge_panel":
+    if parameterization.startswith("fact_") or parameterization in (
+        "articulated_planar_hinge_panel",
+        "articulated_width_hinge_panel",
+    ):
         from .config import ExperimentConfig, GeometryConfig, BoundaryConfig, MaterialConfig, MagneticsConfig, TargetConfig, RewardConfig, OptimizationConfig
         from .magnetization import fact_segment_roles, learned_articulated_segment_roles
 
@@ -262,7 +265,10 @@ def _fact_roles_for_viewer(result: dict, segment_shape: tuple[int, int, int]) ->
             optimization=OptimizationConfig(**config["optimization"]),
         )
         params = np.asarray(result.get("design_params", result.get("params", [])), dtype=float)
-        if parameterization == "articulated_planar_hinge_panel" and params.size >= 3 * int(np.prod(segment_shape)):
+        if parameterization in (
+            "articulated_planar_hinge_panel",
+            "articulated_width_hinge_panel",
+        ) and params.size >= 3 * int(np.prod(segment_shape)):
             roles, _allowed, _probs = learned_articulated_segment_roles(params, cfg, segment_shape)
         else:
             roles, _allowed = fact_segment_roles(cfg, segment_shape)

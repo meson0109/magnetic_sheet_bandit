@@ -274,6 +274,8 @@ def validate_material(material: np.ndarray, config: ExperimentConfig) -> str | N
     sx, sy, sz = config.optimization.material_segment_size
     if sx <= 0 or sy <= 0 or sz <= 0:
         raise ValueError("material_segment_size must contain positive integers.")
+    if config.optimization.parameterization == "articulated_width_hinge_panel":
+        return None
     for x in range(0, config.nx, sx):
         for y in range(0, config.ny, sy):
             for z in range(0, config.nz, sz):
