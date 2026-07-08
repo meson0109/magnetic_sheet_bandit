@@ -180,7 +180,11 @@ def decode_design_with_strength(params: np.ndarray, config) -> tuple[np.ndarray,
     if config.optimization.parameterization == "fact_planar_passive_hinge_panel":
         return decode_fact_planar_passive_hinge_panel(params, config)
 
-    if config.optimization.parameterization in ("articulated_planar_hinge_panel", "articulated_width_hinge_panel"):
+    if config.optimization.parameterization in (
+        "articulated_planar_hinge_panel",
+        "articulated_width_hinge_panel",
+        "articulated_width_mode_hinge_panel",
+    ):
         return decode_articulated_planar_hinge_panel(params, config)
 
     raise ValueError(f"Unknown parameterization: {config.optimization.parameterization}")
@@ -249,6 +253,15 @@ def decode_fact_hinge_panel(params: np.ndarray, config) -> tuple[np.ndarray, np.
             hinge_strength,
             roles,
             role_probs,
+            (config.nx, config.ny, config.nz),
+            config.optimization.material_segment_size,
+        )
+    elif config.optimization.parameterization == "articulated_width_mode_hinge_panel":
+        material = _decode_width_mode_hinge_material(
+            hinge_strength,
+            roles,
+            role_probs,
+            hinge_raw,
             (config.nx, config.ny, config.nz),
             config.optimization.material_segment_size,
         )
@@ -739,6 +752,69 @@ def _decode_width_aware_hinge_material(
                 continue
             for y in selected:
                 material[cut_x0:cut_x1, y, z0:z1] = 0
+
+    _fill_panel_boundaries(material)
+    return _keep_largest_component(material)
+
+
+def _decode_width_mode_hinge_material(
+    hinge_strength_segments: np.ndarray,
+    roles: np.ndarray,
+    role_probs: np.ndarray,
+    hinge_raw_segments: np.ndarray,
+    size_xyz: tuple[int, int, int],
+    segment_size_xyz: tuple[int, int, int],
+) -> np.ndarray:
+    """Decode local width notches from a small mode vocabulary.
+
+    This keeps the search low-dimensional: one segment across width still owns
+    only a few variables, but it can express center, left-shifted, right-shifted,
+    or double interior notches. It avoids both extremes: whole-row hinges and
+    independent per-voxel morphology.
+    """
+    material = np.ones(size_xyz, dtype=int)
+    nx, ny, nz = size_xyz
+    sx, _sy, sz = segment_size_xyz
+    if ny <= 2:
+        return material
+
+    interior_y = list(range(1, ny - 1))
+    center_y = int(round(0.5 * (ny - 1)))
+    center_y = min(max(center_y, 1), ny - 2)
+
+    for seg_x in range(hinge_strength_segments.shape[0]):
+        x0 = seg_x * sx
+        x1 = min((seg_x + 1) * sx, nx)
+        cut_x0, cut_x1 = _interior_cut_span(x0, x1)
+        for seg_z in range(hinge_strength_segments.shape[2]):
+            z0 = seg_z * sz
+            z1 = min((seg_z + 1) * sz, nz)
+            role = int(np.max(roles[seg_x, :, seg_z]))
+            if role < 2:
+                continue
+            hinge_prob = float(np.max(role_probs[seg_x, :, seg_z, 2]))
+            transition_prob = float(np.max(role_probs[seg_x, :, seg_z, 1]))
+            request = float(np.max(np.clip(hinge_strength_segments[seg_x, :, seg_z], 0.0, 1.0)))
+            gate = request * (hinge_prob + 0.45 * transition_prob)
+            if gate < 0.14:
+                continue
+
+            raw = float(np.mean(hinge_raw_segments[seg_x, :, seg_z]))
+            if raw < 0.25:
+                selected = [center_y]
+            elif raw < 0.50:
+                selected = [1]
+            elif raw < 0.75:
+                selected = [ny - 2]
+            else:
+                selected = [1, ny - 2] if ny >= 5 else [center_y]
+
+            # Keep side rails and end caps intact. Local mode removes at most
+            # two interior voxels across width, which preserves a connected
+            # panel-hinge-panel topology without making morphology fully free.
+            for y in selected:
+                if y in interior_y:
+                    material[cut_x0:cut_x1, y, z0:z1] = 0
 
     _fill_panel_boundaries(material)
     return _keep_largest_component(material)

@@ -122,6 +122,7 @@ def main() -> int:
             oracle_batch_size=args.oracle_batch_size,
             archive_size=args.archive_size,
             retrain_interval=args.retrain_interval,
+            field_values=config.optimization.B_magnitude_values,
             warm_start_designs=args.warm_start_design,
         )
 

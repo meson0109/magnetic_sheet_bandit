@@ -64,6 +64,7 @@ def mcts_bo_search(
     archive_size: int = 24,
     retrain_interval: int = 8,
     kappa: float = 1.6,
+    field_values: tuple[float, ...] = (),
     warm_start_designs: list[str | Path] | None = None,
 ) -> dict:
     """MCTS/Bandit strategy selection + surrogate-assisted BO candidate ranking.
@@ -85,6 +86,7 @@ def mcts_bo_search(
     candidate_count = max(int(candidate_count), 16)
     oracle_batch_size = max(int(oracle_batch_size), 1)
     segment_count = _infer_segment_count_from_bounds(bounds)
+    field_values_arr = np.asarray(field_values, dtype=float)
     root = _initialize_tree()
 
     X: list[np.ndarray] = []
@@ -151,7 +153,7 @@ def mcts_bo_search(
             if best is None or score > best_score:
                 best = result
                 best_score = score
-                save_best_design(results_dir, best)
+                save_best_design(results_dir, best, render_artifacts=False)
             writer.writerow(
                 [
                     iteration,
@@ -190,6 +192,7 @@ def mcts_bo_search(
                 region = "init"
                 operator = "random_explore"
                 candidates = _sample_uniform(bounds, rng, max(oracle_batch_size, 1))
+                candidates = _snap_field_values(candidates, bounds, segment_count, field_values_arr)
                 selected = [(candidate, np.nan, np.nan, np.nan) for candidate in candidates]
                 region_node = root.child(region)
                 operator_node = region_node.child(operator)
@@ -209,6 +212,7 @@ def mcts_bo_search(
                     region,
                     operator,
                     candidate_count,
+                    field_values_arr,
                 )
                 selected = _rank_candidates(candidates, surrogate, kappa, oracle_batch_size)
 
@@ -246,7 +250,7 @@ def mcts_bo_search(
                 if best is None or score > best_score:
                     best = result
                     best_score = score
-                    save_best_design(results_dir, best)
+                    save_best_design(results_dir, best, render_artifacts=False)
 
                 writer.writerow(
                     [
@@ -286,7 +290,7 @@ def mcts_bo_search(
     if best is None:
         raise RuntimeError("mcts_bo_search finished without a valid oracle evaluation.")
 
-    save_best_design(results_dir, best)
+    save_best_design(results_dir, best, render_artifacts=True)
     _save_archive(results_dir / "archive.csv", archive)
     _save_tree(results_dir / "mcts_tree.json", root)
     return best
@@ -326,6 +330,23 @@ def _backpropagate(node: MCTSNode, reward: float) -> None:
 
 
 def _fit_surrogate(X: list[np.ndarray], y: list[float], seed: int):
+    X_arr = np.vstack(X)
+    y_arr = np.asarray(y, dtype=float)
+    if X_arr.shape[1] > 200:
+        try:
+            from sklearn.ensemble import ExtraTreesRegressor
+
+            model = ExtraTreesRegressor(
+                n_estimators=160,
+                min_samples_leaf=2,
+                max_features="sqrt",
+                random_state=seed,
+                n_jobs=-1,
+            )
+            model.fit(X_arr, y_arr)
+            return model
+        except Exception:
+            return None
     try:
         from sklearn.exceptions import ConvergenceWarning
         from sklearn.gaussian_process import GaussianProcessRegressor
@@ -335,7 +356,7 @@ def _fit_surrogate(X: list[np.ndarray], y: list[float], seed: int):
         warnings.filterwarnings("ignore", category=ConvergenceWarning)
         kernel = Matern(nu=2.5) + WhiteKernel(noise_level=1e-5)
         model = GaussianProcessRegressor(kernel=kernel, normalize_y=True, random_state=seed)
-        model.fit(np.vstack(X), np.asarray(y, dtype=float))
+        model.fit(X_arr, y_arr)
         return model
     except Exception:
         return None
@@ -344,7 +365,16 @@ def _fit_surrogate(X: list[np.ndarray], y: list[float], seed: int):
 def _rank_candidates(candidates: np.ndarray, surrogate, kappa: float, k: int):
     if surrogate is None:
         return [(candidate, np.nan, np.nan, np.nan) for candidate in candidates[:k]]
-    mu, sigma = surrogate.predict(candidates, return_std=True)
+    try:
+        mu, sigma = surrogate.predict(candidates, return_std=True)
+    except TypeError:
+        tree_preds = np.asarray([tree.predict(candidates) for tree in getattr(surrogate, "estimators_", [])], dtype=float)
+        if tree_preds.size:
+            mu = np.mean(tree_preds, axis=0)
+            sigma = np.std(tree_preds, axis=0)
+        else:
+            mu = np.asarray(surrogate.predict(candidates), dtype=float)
+            sigma = np.zeros_like(mu)
     acquisition = mu + kappa * sigma
     order = np.argsort(acquisition)[::-1][:k]
     return [(candidates[i], float(mu[i]), float(sigma[i]), float(acquisition[i])) for i in order]
@@ -358,21 +388,22 @@ def _generate_candidate_pool(
     region: str,
     operator: str,
     count: int,
+    field_values: np.ndarray,
 ) -> np.ndarray:
     if not archive or operator == "random_explore":
-        return _sample_uniform(bounds, rng, count)
+        return _snap_field_values(_sample_uniform(bounds, rng, count), bounds, segment_count, field_values)
 
     candidates = []
     elites = _elite_pool(archive, rng, count)
     for base_item in elites:
         params = base_item.params.copy()
         active_segments = _segments_for_region(region, segment_count, base_item.result)
-        params = _apply_operator(params, bounds, rng, segment_count, active_segments, operator)
+        params = _apply_operator(params, bounds, rng, segment_count, active_segments, operator, field_values)
         candidates.append(params)
 
     random_count = max(count // 5, 4)
     candidates.extend(_sample_uniform(bounds, rng, random_count))
-    return np.asarray(candidates[:count], dtype=float)
+    return _snap_field_values(np.asarray(candidates[:count], dtype=float), bounds, segment_count, field_values)
 
 
 def _elite_pool(archive: list[ArchiveItem], rng: np.random.Generator, count: int) -> list[ArchiveItem]:
@@ -388,6 +419,7 @@ def _apply_operator(
     segment_count: int,
     active_segments: np.ndarray,
     operator: str,
+    field_values: np.ndarray,
 ) -> np.ndarray:
     has_field_param = len(bounds) == 3 * segment_count + 1
     planar_passive_layout = _is_planar_passive_layout(bounds, segment_count)
@@ -421,10 +453,12 @@ def _apply_operator(
 
     if operator == "field_refine" and has_field_param:
         _jitter_param(params, bounds, len(bounds) - 1, rng, scale=0.12)
+        _snap_single_field_value(params, field_values)
         return params
 
     if operator == "field_sweep" and has_field_param:
-        params[-1] = float(rng.choice(np.asarray([0.03, 0.045, 0.06, 0.075, 0.09])))
+        choices = field_values if field_values.size else np.asarray([0.03, 0.045, 0.06, 0.075, 0.09])
+        params[-1] = float(rng.choice(choices))
         return params
 
     if operator == "mixed_local_refine":
@@ -442,6 +476,7 @@ def _apply_operator(
                 params[seg] = -params[seg]
         if has_field_param and rng.random() < 0.45:
             _jitter_param(params, bounds, len(bounds) - 1, rng, scale=0.08)
+            _snap_single_field_value(params, field_values)
         return params
 
     return _global_gaussian_mutation(params, bounds, rng, scale=0.08)
@@ -470,6 +505,27 @@ def _global_gaussian_mutation(
     for idx in range(len(params)):
         _jitter_param(params, bounds, idx, rng, scale=scale)
     return params
+
+
+def _snap_field_values(
+    candidates: np.ndarray,
+    bounds: list[tuple[float, float]],
+    segment_count: int,
+    field_values: np.ndarray,
+) -> np.ndarray:
+    if not field_values.size or len(bounds) != 3 * segment_count + 1:
+        return candidates
+    out = np.asarray(candidates, dtype=float).copy()
+    for row in out:
+        _snap_single_field_value(row, field_values)
+    return out
+
+
+def _snap_single_field_value(params: np.ndarray, field_values: np.ndarray) -> None:
+    if not field_values.size or params.size == 0:
+        return
+    idx = int(np.argmin(np.abs(field_values - params[-1])))
+    params[-1] = float(field_values[idx])
 
 
 def _jitter_param(

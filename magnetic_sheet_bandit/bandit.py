@@ -468,7 +468,7 @@ def multi_objective_local_bandit_search(
     return best
 
 
-def save_best_design(results_dir: Path, best: dict) -> None:
+def save_best_design(results_dir: Path, best: dict, render_artifacts: bool = True) -> None:
     b_magnitude = _result_B_magnitude(best)
     best_json = {
         "reward": best["reward"],
@@ -532,6 +532,9 @@ def save_best_design(results_dir: Path, best: dict) -> None:
         comments="",
     )
     _write_voxel_design_csv(results_dir / "best_voxel_design.csv", best)
+
+    if not render_artifacts:
+        return
 
     try:
         import matplotlib.pyplot as plt
@@ -719,6 +722,7 @@ def _mechanism_roles_for_csv(result: dict, segment_shape: tuple[int, int, int]) 
     if parameterization.startswith("fact_") or parameterization in (
         "articulated_planar_hinge_panel",
         "articulated_width_hinge_panel",
+        "articulated_width_mode_hinge_panel",
     ):
         from .config import ExperimentConfig, GeometryConfig, BoundaryConfig, MaterialConfig, MagneticsConfig, TargetConfig, RewardConfig, OptimizationConfig
         from .magnetization import fact_segment_roles, learned_articulated_segment_roles
@@ -736,6 +740,7 @@ def _mechanism_roles_for_csv(result: dict, segment_shape: tuple[int, int, int]) 
         if parameterization in (
             "articulated_planar_hinge_panel",
             "articulated_width_hinge_panel",
+            "articulated_width_mode_hinge_panel",
         ) and params.size >= 3 * int(np.prod(segment_shape)):
             roles, _allowed, _probs = learned_articulated_segment_roles(params, cfg, segment_shape)
         else:

@@ -68,6 +68,7 @@ class OptimizationConfig:
     preserve_sheet_frame: bool = False
     optimize_B_magnitude: bool = False
     B_magnitude_bounds: tuple[float, float] = (0.03, 0.09)
+    B_magnitude_values: tuple[float, ...] = ()
 
 
 @dataclass
@@ -135,6 +136,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
         "fact_planar_passive_hinge_panel",
         "articulated_planar_hinge_panel",
         "articulated_width_hinge_panel",
+        "articulated_width_mode_hinge_panel",
     ) and not bounds:
         segment_size = tuple(opt.get("material_segment_size", [3, 5, 1]))
         geom = _get(raw, "geometry")
@@ -152,6 +154,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
             "fact_planar_passive_hinge_panel",
             "articulated_planar_hinge_panel",
             "articulated_width_hinge_panel",
+            "articulated_width_mode_hinge_panel",
         ):
             # Planar passive FACT stores x-z magnetization angle, hinge
             # strength, and magnetic activity. Material and magnetization are
@@ -211,6 +214,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
 
     optimize_B_magnitude = bool(opt.get("optimize_B_magnitude", False))
     B_magnitude_bounds = tuple(opt.get("B_magnitude_bounds", [0.03, 0.09]))
+    B_magnitude_values = tuple(float(value) for value in opt.get("B_magnitude_values", []))
     if optimize_B_magnitude and not _bounds_include_B(bounds, parameterization):
         bounds += [(float(B_magnitude_bounds[0]), float(B_magnitude_bounds[1]))]
 
@@ -237,6 +241,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
             preserve_sheet_frame=bool(opt.get("preserve_sheet_frame", False)),
             optimize_B_magnitude=optimize_B_magnitude,
             B_magnitude_bounds=(float(B_magnitude_bounds[0]), float(B_magnitude_bounds[1])),
+            B_magnitude_values=B_magnitude_values,
         ),
     )
 
@@ -253,6 +258,7 @@ def _bounds_include_B(bounds: list[tuple[float, float]], parameterization: str) 
         "fact_planar_passive_hinge_panel",
         "articulated_planar_hinge_panel",
         "articulated_width_hinge_panel",
+        "articulated_width_mode_hinge_panel",
     ):
         return len(bounds) % 3 == 1
     return False
