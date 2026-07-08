@@ -3,7 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 import math
+import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -241,7 +243,21 @@ class LegacyVoxelyzeEvaluator:
 
         vxa_path = self.workdir / "voxelyzeFiles" / f"{self.run_name}--id_{individual_id:0{self.args.max_ind_1ex}d}.vxa"
         command = [str(self.executable), "-f", str(vxa_path), "-B_ext", str(self.args.quasi_static_B_magnitude)]
-        completed = subprocess.run(command, cwd=self.executable.parent, capture_output=True, text=True, timeout=timeout_s)
+        process = subprocess.Popen(
+            command,
+            cwd=self.executable.parent,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            stdout, stderr = process.communicate()
+            raise subprocess.TimeoutExpired(command, timeout_s, output=stdout, stderr=stderr)
+        completed = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
         output_candidates = [
             self.workdir / "fitnessFiles" / f"{self.run_name}--id_{individual_id:0{self.args.max_ind_1ex}d}.xml",
