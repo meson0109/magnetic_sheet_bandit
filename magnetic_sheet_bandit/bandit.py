@@ -468,7 +468,12 @@ def multi_objective_local_bandit_search(
     return best
 
 
-def save_best_design(results_dir: Path, best: dict, render_artifacts: bool = True) -> None:
+def save_best_design(
+    results_dir: Path,
+    best: dict,
+    render_artifacts: bool = True,
+    render_static_artifacts: bool = False,
+) -> None:
     b_magnitude = _result_B_magnitude(best)
     best_json = {
         "reward": best["reward"],
@@ -537,28 +542,30 @@ def save_best_design(results_dir: Path, best: dict, render_artifacts: bool = Tru
         return
 
     try:
-        import matplotlib.pyplot as plt
+        if render_static_artifacts:
+            import matplotlib.pyplot as plt
 
-        fig, ax = plt.subplots(figsize=(7, 4))
-        ax.plot(shape[:, 0], shape[:, 2], label="target", linewidth=2)
-        ax.plot(shape[:, 0], shape[:, 1], label="sim", linewidth=2)
-        ax.set_title(f"Best edge shape | B={b_magnitude:.4f} T")
-        ax.set_xlabel("x index")
-        ax.set_ylabel("edge z")
-        ax.legend()
-        ax.grid(True, alpha=0.3)
-        fig.tight_layout()
-        fig.savefig(results_dir / "best_shape.png", dpi=180)
-        plt.close(fig)
+            fig, ax = plt.subplots(figsize=(7, 4))
+            ax.plot(shape[:, 0], shape[:, 2], label="target", linewidth=2)
+            ax.plot(shape[:, 0], shape[:, 1], label="sim", linewidth=2)
+            ax.set_title(f"Best edge shape | B={b_magnitude:.4f} T")
+            ax.set_xlabel("x index")
+            ax.set_ylabel("edge z")
+            ax.legend()
+            ax.grid(True, alpha=0.3)
+            fig.tight_layout()
+            fig.savefig(results_dir / "best_shape.png", dpi=180)
+            plt.close(fig)
 
-        render_views(
-            final_positions,
-            results_dir / "finalData",
-            "finalShape3D",
-            target_points=target_positions,
-            initial_points=initial_positions,
-            title=f"Best simulated point cloud | B={b_magnitude:.4f} T",
-        )
+            render_views(
+                final_positions,
+                results_dir / "finalData",
+                "finalShape3D",
+                target_points=target_positions,
+                initial_points=initial_positions,
+                title=f"Best simulated point cloud | B={b_magnitude:.4f} T",
+            )
+
         render_interactive_viewer(
             best,
             results_dir / "best_viewer.html",
@@ -578,22 +585,6 @@ def save_individual_result(results_dir: Path, iteration: int, result: dict) -> N
     final_positions = _active_points(result["final_positions"], result["material"])
     np.savetxt(ind_dir / f"id_{iteration:07d}_final_positions.csv", final_positions, delimiter=",", header="x,y,z", comments="")
     _write_voxel_design_csv(ind_dir / f"id_{iteration:07d}_voxel_design.csv", result)
-
-    target_positions = _target_positions_from_result(result)
-    b_magnitude = _result_B_magnitude(result)
-
-    try:
-        render_views(
-            final_positions,
-            ind_dir,
-            "finalShape3D",
-            target_points=target_positions,
-            initial_points=_active_points(result["initial_positions"], result["material"]),
-            title=f"Individual {iteration:07d} | B={b_magnitude:.4f} T",
-            view_names=("isometric",),
-        )
-    except Exception as exc:
-        print(f"[plot] Could not save individual {iteration} views: {exc}", flush=True)
 
 
 def _should_save_artifacts(iteration: int, iterations: int, every: int = 20) -> bool:
