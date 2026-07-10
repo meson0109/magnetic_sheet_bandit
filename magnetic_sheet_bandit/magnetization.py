@@ -427,13 +427,31 @@ def decode_articulated_planar_hinge_panel(params: np.ndarray, config) -> tuple[n
     theta = _expand_segments(alpha, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
     strength = _expand_segments(activity, (config.nx, config.ny, config.nz), config.optimization.material_segment_size)
     M_dirs = planar_xz_angle_to_unit(theta)
-    material = _decode_fact_hinge_material(
-        hinge_strength,
-        roles,
-        (config.nx, config.ny, config.nz),
-        config.optimization.material_segment_size,
-        target_edge_y=config.target.edge_y_index,
-    )
+    if config.optimization.parameterization == "articulated_width_hinge_panel":
+        material = _decode_width_aware_hinge_material(
+            hinge_strength,
+            roles,
+            role_probs,
+            (config.nx, config.ny, config.nz),
+            config.optimization.material_segment_size,
+        )
+    elif config.optimization.parameterization == "articulated_width_mode_hinge_panel":
+        material = _decode_width_mode_hinge_material(
+            hinge_strength,
+            roles,
+            role_probs,
+            hinge_raw,
+            (config.nx, config.ny, config.nz),
+            config.optimization.material_segment_size,
+        )
+    else:
+        material = _decode_fact_hinge_material(
+            hinge_strength,
+            roles,
+            (config.nx, config.ny, config.nz),
+            config.optimization.material_segment_size,
+            target_edge_y=config.target.edge_y_index,
+        )
     strength = strength * material
     return material, M_dirs, strength
 
@@ -765,12 +783,12 @@ def _decode_width_mode_hinge_material(
     size_xyz: tuple[int, int, int],
     segment_size_xyz: tuple[int, int, int],
 ) -> np.ndarray:
-    """Decode local width notches from a small mode vocabulary.
+    """Decode local hinge mechanisms from a small width-mode vocabulary.
 
     This keeps the search low-dimensional: one segment across width still owns
-    only a few variables, but it can express center, left-shifted, right-shifted,
-    or double interior notches. It avoids both extremes: whole-row hinges and
-    independent per-voxel morphology.
+    only a few variables, but it can express center notches, side relief,
+    side-rail hinges, or a center-neck hinge. It avoids both extremes:
+    whole-row deletion and independent per-voxel morphology.
     """
     material = np.ones(size_xyz, dtype=int)
     nx, ny, nz = size_xyz
@@ -790,33 +808,66 @@ def _decode_width_mode_hinge_material(
             z0 = seg_z * sz
             z1 = min((seg_z + 1) * sz, nz)
             role = int(np.max(roles[seg_x, :, seg_z]))
-            if role < 2:
-                continue
             hinge_prob = float(np.max(role_probs[seg_x, :, seg_z, 2]))
             transition_prob = float(np.max(role_probs[seg_x, :, seg_z, 1]))
             request = float(np.max(np.clip(hinge_strength_segments[seg_x, :, seg_z], 0.0, 1.0)))
-            gate = request * (hinge_prob + 0.45 * transition_prob)
+            if role < 2 and request < 0.72:
+                continue
+            # A strong learned hinge request is allowed to override the target
+            # curvature prior. The target only proposes where hinges may live;
+            # simulation feedback must be able to move that boundary.
+            learned_override = 0.35 if request >= 0.72 else 0.0
+            gate = request * (hinge_prob + 0.45 * transition_prob + learned_override)
             if gate < 0.14:
                 continue
 
             raw = float(np.mean(hinge_raw_segments[seg_x, :, seg_z]))
-            if raw < 0.25:
+            if raw < 0.22:
+                # Light center notch: keeps side rails and creates a weak hinge.
                 selected = [center_y]
-            elif raw < 0.50:
+            elif raw < 0.44:
+                # Off-center relief. Useful for asymmetric bending.
                 selected = [1]
-            elif raw < 0.75:
+            elif raw < 0.66:
                 selected = [ny - 2]
+            elif raw < 0.84:
+                # Side-rail hinge: more compliant than two tiny notches, still
+                # mechanically connected along the outer rails.
+                selected = interior_y
             else:
-                selected = [1, ny - 2] if ny >= 5 else [center_y]
+                # Center-neck hinge: keep a narrow central ligament. This is
+                # the stronger mechanism shown by the minimal clamped demo.
+                selected = [y for y in range(ny) if y != center_y]
 
-            # Keep side rails and end caps intact. Local mode removes at most
-            # two interior voxels across width, which preserves a connected
-            # panel-hinge-panel topology without making morphology fully free.
             for y in selected:
-                if y in interior_y:
+                if 0 <= y < ny:
                     material[cut_x0:cut_x1, y, z0:z1] = 0
 
     _fill_panel_boundaries(material)
+    # Boundary rails are normally preserved to prevent fractures, but center
+    # neck hinges intentionally remove the rails inside the hinge span. Reapply
+    # requested cuts after boundary filling so the mechanism vocabulary is
+    # actually represented in the material passed to Voxelyze.
+    for seg_x in range(hinge_strength_segments.shape[0]):
+        x0 = seg_x * sx
+        x1 = min((seg_x + 1) * sx, nx)
+        cut_x0, cut_x1 = _interior_cut_span(x0, x1)
+        for seg_z in range(hinge_strength_segments.shape[2]):
+            z0 = seg_z * sz
+            z1 = min((seg_z + 1) * sz, nz)
+            role = int(np.max(roles[seg_x, :, seg_z]))
+            hinge_prob = float(np.max(role_probs[seg_x, :, seg_z, 2]))
+            transition_prob = float(np.max(role_probs[seg_x, :, seg_z, 1]))
+            request = float(np.max(np.clip(hinge_strength_segments[seg_x, :, seg_z], 0.0, 1.0)))
+            if role < 2 and request < 0.72:
+                continue
+            learned_override = 0.35 if request >= 0.72 else 0.0
+            gate = request * (hinge_prob + 0.45 * transition_prob + learned_override)
+            raw = float(np.mean(hinge_raw_segments[seg_x, :, seg_z]))
+            if gate >= 0.14 and raw >= 0.84:
+                for y in range(ny):
+                    if y != center_y:
+                        material[cut_x0:cut_x1, y, z0:z1] = 0
     return _keep_largest_component(material)
 
 

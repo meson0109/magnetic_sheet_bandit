@@ -31,7 +31,7 @@
     "w_rough": 0.005,
     "w_strain": 0.0,
     "allowed_strain": 0.3,
-    "shape_metric": "legacy_position",
+    "shape_metric": "voxel_position",
     "slope_mismatch_weight": 0.03,
     "curvature_mismatch_weight": 0.0
   },

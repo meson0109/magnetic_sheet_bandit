@@ -6,6 +6,8 @@
 
 当前 `results/` 根目录只保留新跑出来、尚未归档的结果。早期探索实验已经按方法归档到 `results/archive/`，避免和后续正式实验混在一起。
 
+更新：2026-07-11，`mcts_bo_run_001~031` 中阶段代表结果已归档到 `archive/mcts_bo_2026_07_point_target/`；中断或 smoke 结果已清理。详见 `archive/mcts_bo_2026_07_point_target/MCTS_BO_2026_07_RESULTS.md`。
+
 ## 当前保留
 
 | 文件夹 | 时间 | 脚本/方法 | 配置 | 维度 | 备注 |
@@ -27,6 +29,22 @@ archive/mcts_bo/MCTS_BO_RESULTS.md
 | `mcts_bo_run_001` | 2026-05-24 | `run_mcts_bo_bandit.sh` / `mcts_bo` | `triangle_wave_hinge_sharp_bandit.json` | 120 | MCTS-BO 早期主线结果，效果有限 |
 | `mcts_bo_run_002` | 2026-05-24 | `run_mcts_bo_bandit.sh` / `mcts_bo` | `triangle_wave_hinge_sharp_bandit.json` | 120 | 暴露 Voxelyze 输出坐标映射顺序问题；已修复 parser，不作为最终效果判断 |
 | `mcts_bo_run_003` | 2026-05-24 | `run_mcts_bo_bandit.sh` / `mcts_bo` | `triangle_wave_hinge_sharp_bandit.json` | 120 | 当前最好结果，三角波趋势明显，后续需优化 flat prefix 到第一折弯的过渡 |
+
+## `archive/mcts_bo_2026_07_point_target`
+
+2026 年 7 月主线 MCTS-BO / 机制语法 / 点目标反馈实验。
+
+详细结果见：
+
+```text
+archive/mcts_bo_2026_07_point_target/MCTS_BO_2026_07_RESULTS.md
+```
+
+关键结论：
+
+- 旧 `target_edge_position` 指标容易被边缘贴合、局部翻面、末端代偿钻空子。
+- `mcts_bo_run_031` 引入 `voxel_position` 全体素目标点后，评分更严格，但仍暴露 x=20-27 截面翻转。
+- 下一阶段应重构为 panel-hinge 机械链，优先明确第一个钝角，而不是继续堆 reward 权重。
 
 ## `archive/multi`
 

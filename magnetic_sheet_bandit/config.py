@@ -49,7 +49,7 @@ class RewardConfig:
     w_rough: float = 0.01
     w_strain: float = 0.0
     allowed_strain: float = 0.3
-    shape_metric: str = "edge_z"
+    shape_metric: str = "target_edge_position"
     segment_balance_weight: float = 0.0
     slope_mismatch_weight: float = 0.0
     curvature_mismatch_weight: float = 0.0

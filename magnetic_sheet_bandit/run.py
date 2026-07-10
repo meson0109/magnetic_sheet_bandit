@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 
 from .bandit import local_segment_bandit_search, multi_objective_local_bandit_search, random_search, ucb_bandit_search
+from .beam_inverse import generate_beam_inverse_warm_starts
 from .config import default_config_path, load_config
 from .evaluator import MagneticSheetEvaluator
 from .geometry import build_sheet_geometry, voxel_positions, write_initial_positions_csv
@@ -21,7 +22,7 @@ def next_run_dir(results_root: Path, method: str) -> Path:
     results_root.mkdir(parents=True, exist_ok=True)
     prefix = f"{method}_run_"
     existing = []
-    for path in results_root.iterdir():
+    for path in results_root.rglob(f"{prefix}*"):
         if path.is_dir() and path.name.startswith(prefix):
             try:
                 existing.append(int(path.name.removeprefix(prefix)))
@@ -40,6 +41,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--init-samples", type=int, default=10, help="Initial random samples for UCB.")
     parser.add_argument("--candidate-count", type=int, default=2000, help="Candidate pool size for UCB.")
     parser.add_argument("--oracle-batch-size", type=int, default=1, help="True simulator evaluations per MCTS/BO leaf.")
+    parser.add_argument("--parallel-workers", type=int, default=1, help="Parallel true simulator workers for MCTS/BO.")
     parser.add_argument("--archive-size", type=int, default=24, help="Maximum elite archive size for MCTS/BO.")
     parser.add_argument("--retrain-interval", type=int, default=8, help="Surrogate retraining interval for MCTS/BO.")
     parser.add_argument(
@@ -47,6 +49,17 @@ def parse_args() -> argparse.Namespace:
         action="append",
         default=[],
         help="Path to a best_design.json used to seed the MCTS/BO archive. Can be repeated.",
+    )
+    parser.add_argument(
+        "--physics-warm-start",
+        action="store_true",
+        help="Seed MCTS/BO with target-beam inverse magnetization/hinge candidates.",
+    )
+    parser.add_argument(
+        "--physics-warm-start-variants",
+        type=int,
+        default=4,
+        help="Number of target-beam inverse warm-start variants to evaluate.",
     )
     parser.add_argument("--seed", type=int, default=11, help="Random seed.")
     parser.add_argument("--results-dir", default=None, help="Output directory.")
@@ -111,6 +124,19 @@ def main() -> int:
             init_samples=args.init_samples,
         )
     else:
+        physics_warm_starts = []
+        if args.physics_warm_start:
+            physics_warm_starts = [
+                (params, f"beam_inverse_variant_{idx + 1}")
+                for idx, params in enumerate(
+                    generate_beam_inverse_warm_starts(
+                        config,
+                        config.optimization.bounds,
+                        variants=args.physics_warm_start_variants,
+                    )
+                )
+            ]
+            print(f"Physics warm starts: {len(physics_warm_starts)}", flush=True)
         mcts_bo_search(
             evaluator.evaluate,
             config.optimization.bounds,
@@ -124,6 +150,11 @@ def main() -> int:
             retrain_interval=args.retrain_interval,
             field_values=config.optimization.B_magnitude_values,
             warm_start_designs=args.warm_start_design,
+            warm_start_params=physics_warm_starts,
+            parallel_workers=args.parallel_workers,
+            parallel_config=config,
+            parallel_backend=args.backend,
+            parallel_workdir=results_dir / "work",
         )
 
     print(f"Done. Results are in {results_dir}", flush=True)
@@ -145,9 +176,12 @@ def write_run_metadata(args: argparse.Namespace, config, results_dir: Path) -> N
         "init_samples": args.init_samples,
         "candidate_count": args.candidate_count,
         "oracle_batch_size": args.oracle_batch_size,
+        "parallel_workers": args.parallel_workers,
         "archive_size": args.archive_size,
         "retrain_interval": args.retrain_interval,
         "warm_start_design": args.warm_start_design,
+        "physics_warm_start": args.physics_warm_start,
+        "physics_warm_start_variants": args.physics_warm_start_variants,
         "seed": args.seed,
         "parameterization": config.optimization.parameterization,
         "bounds_count": len(config.optimization.bounds),

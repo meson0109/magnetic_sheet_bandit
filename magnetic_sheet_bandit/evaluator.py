@@ -18,7 +18,10 @@ from .reward import (
     compute_position_error_profile,
     compute_reward,
     compute_shape_error,
+    compute_signed_target_edge_residual,
     compute_slope_mismatch,
+    compute_target_edge_position_error,
+    compute_voxel_position_error,
 )
 from .target import make_legacy_shape_positions, make_target
 from .voxelyze_runner import VoxelyzeRunner
@@ -51,6 +54,7 @@ class MagneticSheetEvaluator:
             flat_prefix_fraction=config.target.flat_prefix_fraction,
         )
         target_positions = self._target_positions(initial_positions, z_target, config)
+        z_target = target_positions[:, config.target.edge_y_index, 0, 2].copy()
 
         invalid_reason = validate_material(material, config)
         if invalid_reason is not None:
@@ -115,6 +119,14 @@ class MagneticSheetEvaluator:
         edge = extract_target_edge(final_positions, config.target.edge_y_index)
         z_sim = edge[:, 2]
 
+        target_edge_error_profile = None
+        point_residual_vectors = target_positions - final_positions
+        signed_edge_residual = compute_signed_target_edge_residual(
+            final_positions,
+            target_positions,
+            config.target.edge_y_index,
+        )
+
         if config.reward.shape_metric == "legacy_position":
             shape_error = compute_position_error(final_positions, target_positions, material, config.geometry.voxel_size)
             position_error_profile = compute_position_error_profile(
@@ -125,6 +137,22 @@ class MagneticSheetEvaluator:
             )
             if config.reward.segment_balance_weight > 0.0:
                 shape_error += config.reward.segment_balance_weight * float(np.nanmax(position_error_profile))
+        elif config.reward.shape_metric == "target_edge_position":
+            shape_error, target_edge_error_profile = compute_target_edge_position_error(
+                final_positions,
+                target_positions,
+                material,
+                config.target.edge_y_index,
+                config.geometry.voxel_size,
+            )
+            position_error_profile = target_edge_error_profile
+        elif config.reward.shape_metric == "voxel_position":
+            shape_error, position_error_profile, point_residual_vectors = compute_voxel_position_error(
+                final_positions,
+                target_positions,
+                material,
+                config.geometry.voxel_size,
+            )
         else:
             shape_error = compute_shape_error(z_sim, z_target, config.target.amplitude)
             position_error_profile = None
@@ -160,6 +188,9 @@ class MagneticSheetEvaluator:
             "target_z": z_target,
             "target_positions": target_positions,
             "position_error_profile": position_error_profile,
+            "target_edge_error_profile": target_edge_error_profile,
+            "signed_edge_residual": signed_edge_residual,
+            "point_residual_vectors": point_residual_vectors,
             "magnetization_vectors": M_dirs,
             "magnetization_strength": M_strength,
             "material": material,
@@ -210,6 +241,9 @@ class MagneticSheetEvaluator:
             "target_z": z_target,
             "target_positions": target_positions,
             "position_error_profile": None,
+            "target_edge_error_profile": None,
+            "signed_edge_residual": np.zeros_like(z_target, dtype=float),
+            "point_residual_vectors": target_positions - initial_positions,
             "magnetization_vectors": M_dirs,
             "magnetization_strength": M_strength,
             "material": material,
@@ -218,7 +252,7 @@ class MagneticSheetEvaluator:
         }
 
     def _target_positions(self, initial_positions: np.ndarray, z_target: np.ndarray, config: ExperimentConfig) -> np.ndarray:
-        if config.reward.shape_metric == "legacy_position":
+        if config.reward.shape_metric in ("legacy_position", "voxel_position"):
             return make_legacy_shape_positions(
                 config.target.kind,
                 config.nx,
