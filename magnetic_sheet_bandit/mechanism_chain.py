@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from .bandit import save_best_design
-from .target import make_target
+from .shape_manifold import extract_shape_manifold
 
 
 ROLE_PROTECTED = 0
@@ -50,17 +50,10 @@ def mechanism_chain_bounds(config) -> list[tuple[float, float]]:
 
 
 def build_mechanism_chain_layout(config) -> MechanismChainLayout:
-    target_z = make_target(
-        config.target.kind,
-        config.nx,
-        config.target.amplitude,
-        periods=config.target.periods,
-        phase=config.target.phase,
-        flat_prefix_fraction=config.target.flat_prefix_fraction,
-    )
-    dx = max(float(config.geometry.voxel_size), 1e-12)
-    target_angle = np.arctan(np.gradient(target_z, dx))
-    hinge_centers = _infer_hinge_centers(config, target_angle)
+    descriptor = extract_shape_manifold(config)
+    target_z = descriptor.target_z
+    target_angle = descriptor.tangent_angle
+    hinge_centers = descriptor.feature_points
     roles_x = np.full(config.nx, ROLE_PANEL, dtype=int)
 
     hinge_half_width = max(1, int(round(config.nx / 96)))
@@ -248,31 +241,6 @@ def mechanism_chain_search(
 
     if best is not None:
         save_best_design(results_dir, best)
-
-
-def _infer_hinge_centers(config, target_angle: np.ndarray) -> tuple[int, ...]:
-    jumps = np.abs(np.diff(target_angle, prepend=target_angle[0]))
-    centers: list[int] = []
-    flat_count = int(round(config.nx * float(np.clip(config.target.flat_prefix_fraction, 0.0, 0.8))))
-    if 1 <= flat_count < config.nx - 1:
-        centers.append(flat_count)
-
-    max_jump = float(np.nanmax(jumps)) if jumps.size else 0.0
-    if max_jump > 1e-9:
-        threshold = max(0.22 * max_jump, 0.08)
-        for x in range(1, config.nx - 1):
-            if jumps[x] >= threshold and jumps[x] >= jumps[x - 1] and jumps[x] >= jumps[x + 1]:
-                centers.append(x)
-
-    centers = sorted(set(int(np.clip(c, 1, config.nx - 2)) for c in centers))
-    clustered: list[int] = []
-    min_gap = max(3, int(round(config.nx / 24)))
-    for c in centers:
-        if not clustered or c - clustered[-1] >= min_gap:
-            clustered.append(c)
-        elif jumps[c] > jumps[clustered[-1]]:
-            clustered[-1] = c
-    return tuple(clustered)
 
 
 def _neighbor_panel_alpha(panel_alpha: np.ndarray, panel_id: int) -> float:

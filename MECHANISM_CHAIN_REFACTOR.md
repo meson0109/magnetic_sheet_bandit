@@ -29,12 +29,20 @@ mechanism_chain_2d
 
 核心流程：
 
-1. 从目标曲线计算局部切线角。
-2. 根据切线角突变自动识别 hinge，其中平直前缀到三角波的第一个钝角会被显式识别。
+1. 先用 `shape_manifold.py` 将目标点云降维成形状流型描述：中心线、切线角、曲率/斜率突变和 feature points。
+2. 根据 feature points 自动识别 hinge，其中平直前缀到三角波的第一个钝角会被显式识别。
 3. 将整片分为 `panel / transition / hinge`。
 4. panel 内磁化方向和磁化强度近似一致，避免每个体素乱搜。
 5. hinge 区域主要承担转角和局部释放，磁化强度被压低，防止 hinge 自己乱施加力矩。
 6. 对 2D 三角波目标，截面翻转直接判为机制非法，而不是额外加一个 reward 权重。
+
+这个逻辑参考了三类降维思想：
+
+- principal curves / shape skeleton：把点云压缩成中心线和局部几何特征；
+- latent-space metamaterial design：把高维结构映射到低维可搜索空间；
+- moving morphable components / voids：用显式几何组件替代体素级自由搜索。
+
+具体文献见 `REFERENCES.md` 中 [19]-[24]。
 
 ## 当前默认配置
 

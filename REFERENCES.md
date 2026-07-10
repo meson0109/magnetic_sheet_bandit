@@ -102,6 +102,38 @@ Link: https://arxiv.org/abs/2411.19681
 
 > 机械超材料点云生成式逆向设计参考。对本项目启发是：可以从单一 best design 走向机制族/设计簇分析，例如 one-hinge、two-hinge、distributed-bending 等。
 
+## Shape Manifolds, Latent Spaces, and Explicit Low-Dimensional Geometry
+
+[19] T. Hastie and W. Stuetzle, “Principal Curves,” *Journal of the American Statistical Association*, vol. 84, no. 406, pp. 502-516, 1989.  
+Link: https://doi.org/10.1080/01621459.1989.10478797
+
+> 主曲线/主曲面是“用低维几何对象表示高维数据”的经典思想。对本项目的启发是：目标点云不应直接作为高维优化对象，而应先提取中心线、切线、曲率峰和拐点。
+
+[20] L. Wang, Y.-C. Chan, F. Ahmed, Z. Liu, P. Zhu, and W. Chen, “Deep Generative Modeling for Mechanistic-based Learning and Design of Metamaterial Systems,” arXiv:2006.15274, 2020.  
+Link: https://arxiv.org/abs/2006.15274
+
+> 使用 VAE 将复杂 metamaterial microstructure 映射到低维连续 latent space，并在 latent space 中进行设计。对本项目的启发是：把体素级材料/磁化搜索改成低维形状-机制变量搜索。
+
+[21] D. Lee, Y.-C. Chan, W. W. Chen, L. Wang, A. van Beek, and W. Chen, “t-METASET: Tailoring Property Bias of Large-Scale Metamaterial Datasets through Active Learning,” arXiv:2202.10565, 2022.  
+Link: https://arxiv.org/abs/2202.10565
+
+> 利用 generative-model 学到的 shape descriptor 做 active learning 数据获取。对本项目的启发是：后续可把每次 Voxelyze 结果转为形状描述符/机制响应数据，而不是只保存一个全局 best。
+
+[22] X. Guo, W. Zhang, and W. Zhong, “Topology Optimization Based on Moving Deformable Components: A New Computational Framework,” arXiv:1404.4820, 2014.  
+Link: https://arxiv.org/abs/1404.4820
+
+> Moving Morphable/Deformable Components 用显式几何组件替代像素/体素级自由拓扑搜索。对本项目的启发是：panel、hinge、void/notch 应作为低维显式组件，而不是让每个体素独立决定。
+
+[23] W. Zhang, J. Chen, X. Zhu, J. Zhou, D. Xue, X. Lei, and X. Guo, “Explicit Three Dimensional Topology Optimization via Moving Morphable Void Approach,” arXiv:1704.06060, 2017.  
+Link: https://arxiv.org/abs/1704.06060
+
+> Moving Morphable Voids 用少量几何参数描述空洞边界，降低 3D 拓扑优化的设计变量和仿真自由度。对本项目的启发是：空洞不应该是随机体素噪声，而应是可解释的 hinge void / notch primitive。
+
+[24] P. G. Constantine and Q. Wang, “Input Subspace Detection for Dimension Reduction in High Dimensional Approximation,” arXiv:1202.3508, 2012.  
+Link: https://arxiv.org/abs/1202.3508
+
+> Active subspace 思想：高维函数往往主要沿少数方向变化。对本项目的启发是：后续可从 action-response 数据中学习哪些组合变量真正影响弯折，而不是平均地搜索所有参数。
+
 ## Notes for This Project
 
 当前 `magnetic_sheet_bandit` 更需要补强的不是单纯搜索能力，而是设计空间的物理语法。后续建议重点参考 [8]-[10] 的拓扑优化/柔顺机构思想，把自由空洞搜索改成：
