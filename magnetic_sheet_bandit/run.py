@@ -15,6 +15,7 @@ from .evaluator import MagneticSheetEvaluator
 from .geometry import build_sheet_geometry, voxel_positions, write_initial_positions_csv
 from .hybrid_mcts_bo import mcts_bo_search
 from .magnetization import decode_design, write_magnetization_csv
+from .mechanism_chain import mechanism_chain_search
 from .voxelyze_runner import explain_voxelyze_status
 
 
@@ -36,7 +37,12 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Bandit-based magnetic sheet inverse design.")
     parser.add_argument("--config", default=str(default_config_path()), help="Path to JSON experiment config.")
     parser.add_argument("--backend", choices=["mock", "voxelyze"], default="mock", help="Simulation backend.")
-    parser.add_argument("--method", choices=["random", "ucb", "local", "multi_local", "mcts_bo"], default="random", help="Optimization method.")
+    parser.add_argument(
+        "--method",
+        choices=["random", "ucb", "local", "multi_local", "mcts_bo", "mechanism_chain"],
+        default="random",
+        help="Optimization method.",
+    )
     parser.add_argument("--iterations", type=int, default=20, help="Number of evaluations.")
     parser.add_argument("--init-samples", type=int, default=10, help="Initial random samples for UCB.")
     parser.add_argument("--candidate-count", type=int, default=2000, help="Candidate pool size for UCB.")
@@ -122,6 +128,17 @@ def main() -> int:
             args.seed,
             results_dir,
             init_samples=args.init_samples,
+        )
+    elif args.method == "mechanism_chain":
+        mechanism_chain_search(
+            evaluator.evaluate,
+            config,
+            args.iterations,
+            args.seed,
+            results_dir,
+            init_samples=args.init_samples,
+            candidate_count=args.candidate_count,
+            archive_size=args.archive_size,
         )
     else:
         physics_warm_starts = []

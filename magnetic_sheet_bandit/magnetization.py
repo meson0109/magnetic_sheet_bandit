@@ -187,6 +187,11 @@ def decode_design_with_strength(params: np.ndarray, config) -> tuple[np.ndarray,
     ):
         return decode_articulated_planar_hinge_panel(params, config)
 
+    if config.optimization.parameterization == "mechanism_chain_2d":
+        from .mechanism_chain import decode_mechanism_chain_2d
+
+        return decode_mechanism_chain_2d(params, config)
+
     raise ValueError(f"Unknown parameterization: {config.optimization.parameterization}")
 
 

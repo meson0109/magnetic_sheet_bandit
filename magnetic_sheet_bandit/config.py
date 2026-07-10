@@ -137,6 +137,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
         "articulated_planar_hinge_panel",
         "articulated_width_hinge_panel",
         "articulated_width_mode_hinge_panel",
+        "mechanism_chain_2d",
     ) and not bounds:
         segment_size = tuple(opt.get("material_segment_size", [3, 5, 1]))
         geom = _get(raw, "geometry")
@@ -146,7 +147,27 @@ def load_config(path: str | Path) -> ExperimentConfig:
             segment_size,
         ):
             segment_count *= (int(size) + int(step) - 1) // int(step)
-        if parameterization == "fact_smooth_hinge_panel":
+        if parameterization == "mechanism_chain_2d":
+            from .mechanism_chain import mechanism_chain_bounds
+
+            temp_config = ExperimentConfig(
+                geometry=GeometryConfig(**_get(raw, "geometry")),
+                boundary=BoundaryConfig(**_get(raw, "boundary")),
+                material=MaterialConfig(**_get(raw, "material")),
+                magnetics=MagneticsConfig(
+                    B=tuple(_get(raw, "magnetics").get("B", [0.0, 0.0, 0.03])),
+                    C_mag=_get(raw, "magnetics").get("C_mag", 1.0),
+                    use_voxel_rotation=_get(raw, "magnetics").get("use_voxel_rotation", False),
+                ),
+                target=TargetConfig(**_get(raw, "target")),
+                reward=RewardConfig(**_get(raw, "reward")),
+                optimization=OptimizationConfig(
+                    parameterization=parameterization,
+                    material_segment_size=segment_size,
+                ),
+            )
+            bounds = mechanism_chain_bounds(temp_config)
+        elif parameterization == "fact_smooth_hinge_panel":
             bounds = [(-3.141592653589793, 3.141592653589793)] * segment_count
             bounds += [(0.0, 3.141592653589793)] * segment_count
             bounds += [(0.0, 1.0)] * segment_count
@@ -259,6 +280,7 @@ def _bounds_include_B(bounds: list[tuple[float, float]], parameterization: str) 
         "articulated_planar_hinge_panel",
         "articulated_width_hinge_panel",
         "articulated_width_mode_hinge_panel",
+        "mechanism_chain_2d",
     ):
         return len(bounds) % 3 == 1
     return False

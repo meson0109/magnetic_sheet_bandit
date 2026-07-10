@@ -714,6 +714,7 @@ def _mechanism_roles_for_csv(result: dict, segment_shape: tuple[int, int, int]) 
         "articulated_planar_hinge_panel",
         "articulated_width_hinge_panel",
         "articulated_width_mode_hinge_panel",
+        "mechanism_chain_2d",
     ):
         from .config import ExperimentConfig, GeometryConfig, BoundaryConfig, MaterialConfig, MagneticsConfig, TargetConfig, RewardConfig, OptimizationConfig
         from .magnetization import fact_segment_roles, learned_articulated_segment_roles
@@ -728,7 +729,15 @@ def _mechanism_roles_for_csv(result: dict, segment_shape: tuple[int, int, int]) 
             optimization=OptimizationConfig(**config["optimization"]),
         )
         params = np.asarray(result.get("design_params", result.get("params", [])), dtype=float)
-        if parameterization in (
+        if parameterization == "mechanism_chain_2d":
+            from .mechanism_chain import build_mechanism_chain_layout
+
+            layout = build_mechanism_chain_layout(cfg)
+            roles = np.zeros(segment_shape, dtype=int)
+            for seg_x in range(segment_shape[0]):
+                x0 = min(seg_x * cfg.optimization.material_segment_size[0], cfg.nx - 1)
+                roles[seg_x, :, :] = int(layout.roles_x[x0])
+        elif parameterization in (
             "articulated_planar_hinge_panel",
             "articulated_width_hinge_panel",
             "articulated_width_mode_hinge_panel",
