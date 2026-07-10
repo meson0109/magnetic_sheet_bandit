@@ -69,6 +69,7 @@ class OptimizationConfig:
     optimize_B_magnitude: bool = False
     B_magnitude_bounds: tuple[float, float] = (0.03, 0.09)
     B_magnitude_values: tuple[float, ...] = ()
+    mechanism_chain_allow_holes: bool = True
 
 
 @dataclass
@@ -164,6 +165,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
                 optimization=OptimizationConfig(
                     parameterization=parameterization,
                     material_segment_size=segment_size,
+                    mechanism_chain_allow_holes=bool(opt.get("mechanism_chain_allow_holes", True)),
                 ),
             )
             bounds = mechanism_chain_bounds(temp_config)
@@ -263,6 +265,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
             optimize_B_magnitude=optimize_B_magnitude,
             B_magnitude_bounds=(float(B_magnitude_bounds[0]), float(B_magnitude_bounds[1])),
             B_magnitude_values=B_magnitude_values,
+            mechanism_chain_allow_holes=bool(opt.get("mechanism_chain_allow_holes", True)),
         ),
     )
 

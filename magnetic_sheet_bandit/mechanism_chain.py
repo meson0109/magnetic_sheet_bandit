@@ -45,7 +45,10 @@ def mechanism_chain_bounds(config) -> list[tuple[float, float]]:
     bounds: list[tuple[float, float]] = []
     bounds += [(-np.pi, np.pi)] * layout.panel_count
     bounds += [(0.0, 1.0)] * layout.panel_count
-    bounds += [(0.0, 1.0)] * len(layout.hinge_centers)
+    if bool(getattr(config.optimization, "mechanism_chain_allow_holes", True)):
+        bounds += [(0.0, 1.0)] * len(layout.hinge_centers)
+    else:
+        bounds += [(0.0, 0.0)] * len(layout.hinge_centers)
     return bounds
 
 
@@ -256,6 +259,8 @@ def _transition_alpha(panel_alpha: np.ndarray, panel_id_x: np.ndarray, x: int) -
 
 
 def _apply_hinge_release(material: np.ndarray, layout: MechanismChainLayout, hinge_release: np.ndarray, config) -> None:
+    if not bool(getattr(config.optimization, "mechanism_chain_allow_holes", True)):
+        return
     if material.shape[1] < 3:
         return
     center_y = material.shape[1] // 2

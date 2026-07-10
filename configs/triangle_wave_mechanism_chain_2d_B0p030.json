@@ -44,6 +44,7 @@
     "max_volume_ratio": 1.0,
     "material_segment_size": [1, 5, 1],
     "preserve_sheet_frame": false,
+    "mechanism_chain_allow_holes": false,
     "optimize_B_magnitude": false,
     "B_magnitude_bounds": [0.03, 0.03],
     "B_magnitude_values": [0.03],
