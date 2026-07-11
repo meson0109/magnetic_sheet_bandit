@@ -469,16 +469,21 @@ def _angle_delta(a: float, b: float) -> float:
     return float(np.arctan2(np.sin(a - b), np.cos(a - b)))
 
 
-def _mechanism_selection_key(result: dict) -> tuple[float, float, float]:
+def _mechanism_selection_key(result: dict) -> tuple[float, float, float, float, float]:
     if result.get("invalid_reason"):
         return (float("inf"), float("inf"), float("inf"), float("inf"), float("inf"))
     first = float(result.get("first_hinge_angle_error", float("inf")))
     mean = float(result.get("mean_hinge_angle_error", float("inf")))
     worst = float(result.get("worst_hinge_angle_error", float("inf")))
     shape = float(result.get("shape_error", float("inf")))
-    # Lexicographic, not reward-weight tuning: first make every crease in the
-    # chain plausible, then protect the critical first hinge, then point fit.
-    return (worst, first, mean, shape)
+    fold_is_clear = first <= 0.10 and mean <= 0.22 and worst <= 0.45
+    if fold_is_clear:
+        # Once the crease-chain is mechanically clear enough, compare designs
+        # by geometric fit. This avoids selecting an over-folded shape merely
+        # because one angle is numerically perfect.
+        return (0.0, shape, worst, first, mean)
+    # Before the mechanism is clear, prioritize crease-chain plausibility.
+    return (1.0, worst, first, mean, shape)
 
 
 def _apply_hinge_release(material: np.ndarray, layout: MechanismChainLayout, hinge_release: np.ndarray, config) -> None:
