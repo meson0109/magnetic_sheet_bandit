@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import concurrent.futures
 import csv
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import time
+import traceback
 
 import numpy as np
 
@@ -178,6 +181,11 @@ def mechanism_chain_search(
     init_samples: int = 12,
     candidate_count: int = 96,
     archive_size: int = 24,
+    oracle_batch_size: int = 1,
+    parallel_workers: int = 1,
+    parallel_config=None,
+    parallel_backend: str | None = None,
+    parallel_workdir: str | Path | None = None,
 ) -> None:
     """Search only inside the explicit panel-hinge mechanism grammar."""
     rng = np.random.default_rng(seed)
@@ -205,45 +213,140 @@ def mechanism_chain_search(
     seeds = mechanism_chain_seed_params(config, variants=max(init_samples, 4))
     archive: list[dict] = []
     best: dict | None = None
+    best_key: tuple[float, float, float] | None = None
     history_path = results_dir / "history.csv"
+    eval_count = 0
+    batch_id = 0
 
-    for iteration in range(1, iterations + 1):
-        if iteration <= len(seeds):
-            params = seeds[iteration - 1]
-            source = "target_chain_seed"
-        else:
-            params = _sample_mechanism_candidate(rng, archive, low, high, span, iteration, iterations, candidate_count)
-            source = "mechanism_mutation"
+    while eval_count < iterations:
+        batch_id += 1
+        batch_size = min(max(int(oracle_batch_size), 1), iterations - eval_count)
+        candidates: list[tuple[np.ndarray, str]] = []
+        for _ in range(batch_size):
+            next_index = eval_count + len(candidates) + 1
+            if next_index <= len(seeds):
+                candidates.append((seeds[next_index - 1], "target_chain_seed"))
+            else:
+                candidates.append(
+                    (
+                        _sample_mechanism_candidate(rng, archive, low, high, span, next_index, iterations, candidate_count),
+                        "mechanism_mutation",
+                    )
+                )
 
-        result = evaluate(params)
-        result["design_params"] = np.asarray(params, dtype=float)
-        result["mechanism_source"] = source
-        mechanism_invalid = _mechanism_invalid_reason(result, config)
-        if mechanism_invalid:
-            result["invalid_reason"] = mechanism_invalid
-            result["reward"] = -10.0
-            result["shape_error"] = 10.0
-
-        score = float(result["shape_error"])
-        if best is None or score < float(best["shape_error"]):
-            best = result
-            save_best_design(results_dir, best)
-
-        if not result.get("invalid_reason"):
-            archive.append(result)
-            archive = sorted(archive, key=lambda item: float(item["shape_error"]))[:archive_size]
-
-        _append_mechanism_history(history_path, iteration, result, best, source)
-        print(
-            f"[mechanism_chain] {iteration}/{iterations} "
-            f"source={source} shape_error={float(result['shape_error']):.6f} "
-            f"best={float(best['shape_error']):.6f} "
-            f"invalid={result.get('invalid_reason', '')}",
-            flush=True,
+        rows = _evaluate_mechanism_batch(
+            evaluate,
+            candidates,
+            parallel_workers=parallel_workers,
+            parallel_config=parallel_config,
+            parallel_backend=parallel_backend,
+            parallel_workdir=parallel_workdir or results_dir / "work",
+            batch_id=batch_id,
         )
+
+        for params, source, result, elapsed_s, error in rows:
+            eval_count += 1
+            if error:
+                result = {
+                    "shape_error": 10.0,
+                    "reward": -10.0,
+                    "roughness": 0.0,
+                    "max_strain": 0.0,
+                    "B_magnitude": float(config.magnetics.B[2]),
+                    "invalid_reason": "mechanism_eval_exception",
+                    "eval_error": error,
+                }
+            result["design_params"] = np.asarray(params, dtype=float)
+            result["mechanism_source"] = source
+            _attach_chain_angle_metrics(result, layout)
+            mechanism_invalid = _mechanism_invalid_reason(result, config)
+            if mechanism_invalid:
+                result["invalid_reason"] = mechanism_invalid
+                result["reward"] = -10.0
+                result["shape_error"] = 10.0
+
+            key = _mechanism_selection_key(result)
+            if not result.get("invalid_reason") and (best is None or best_key is None or key < best_key):
+                best = result
+                best_key = key
+                save_best_design(results_dir, best)
+
+            if not result.get("invalid_reason"):
+                archive.append(result)
+                archive = sorted(archive, key=_mechanism_selection_key)[:archive_size]
+
+            _append_mechanism_history(history_path, eval_count, result, best, source, elapsed_s)
+            print(
+                f"[mechanism_chain] {eval_count}/{iterations} "
+                f"source={source} shape_error={float(result['shape_error']):.6f} "
+                f"first_angle={float(result.get('first_hinge_angle_error', np.nan)):.4f} "
+                f"mean_angle={float(result.get('mean_hinge_angle_error', np.nan)):.4f} "
+                f"best={float(best['shape_error']) if best else float('nan'):.6f} "
+                f"invalid={result.get('invalid_reason', '')} "
+                f"eval_time={elapsed_s:.2f}s",
+                flush=True,
+            )
 
     if best is not None:
         save_best_design(results_dir, best)
+
+
+def _evaluate_mechanism_batch(
+    evaluate,
+    candidates: list[tuple[np.ndarray, str]],
+    parallel_workers: int,
+    parallel_config,
+    parallel_backend: str | None,
+    parallel_workdir: str | Path,
+    batch_id: int,
+) -> list[tuple[np.ndarray, str, dict, float, str]]:
+    if parallel_workers <= 1 or len(candidates) <= 1 or parallel_config is None or parallel_backend is None:
+        rows = []
+        for params, source in candidates:
+            start = time.time()
+            try:
+                rows.append((params, source, evaluate(params), time.time() - start, ""))
+            except Exception:
+                rows.append((params, source, {}, time.time() - start, traceback.format_exc()))
+        return rows
+
+    from .evaluator import MagneticSheetEvaluator
+
+    max_workers = min(int(parallel_workers), len(candidates))
+    base_workdir = Path(parallel_workdir)
+    futures = {}
+    rows_by_index: dict[int, tuple[np.ndarray, str, dict, float, str]] = {}
+    with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
+        for idx, (params, source) in enumerate(candidates, start=1):
+            task_workdir = base_workdir / f"mechanism_parallel_batch_{batch_id:05d}" / f"eval_{idx:02d}"
+            future = executor.submit(
+                _parallel_mechanism_evaluate_one,
+                parallel_config,
+                parallel_backend,
+                str(task_workdir),
+                np.asarray(params, dtype=float),
+            )
+            futures[future] = (idx, params, source)
+        for future in concurrent.futures.as_completed(futures):
+            idx, params, source = futures[future]
+            try:
+                result, elapsed_s, error = future.result()
+            except Exception:
+                result, elapsed_s, error = {}, 0.0, traceback.format_exc()
+            rows_by_index[idx] = (params, source, result, float(elapsed_s), error)
+    return [rows_by_index[idx] for idx in sorted(rows_by_index)]
+
+
+def _parallel_mechanism_evaluate_one(config, backend: str, workdir: str, params: np.ndarray) -> tuple[dict, float, str]:
+    from .evaluator import MagneticSheetEvaluator
+
+    start = time.time()
+    try:
+        evaluator = MagneticSheetEvaluator(config, backend=backend, workdir=workdir)
+        result = evaluator.evaluate(np.asarray(params, dtype=float))
+        return result, time.time() - start, ""
+    except Exception:
+        return {}, time.time() - start, traceback.format_exc()
 
 
 def _neighbor_panel_alpha(panel_alpha: np.ndarray, panel_id: int) -> float:
@@ -256,6 +359,87 @@ def _transition_alpha(panel_alpha: np.ndarray, panel_id_x: np.ndarray, x: int) -
     panel_id = int(np.clip(panel_id_x[x], 0, panel_alpha.size - 1))
     neighbor = int(np.clip(panel_id + 1, 0, panel_alpha.size - 1))
     return float(0.7 * panel_alpha[panel_id] + 0.3 * panel_alpha[neighbor])
+
+
+def _attach_chain_angle_metrics(result: dict, layout: MechanismChainLayout) -> None:
+    if "final_positions" not in result or "material" not in result:
+        result["mean_hinge_angle_error"] = float("inf")
+        result["first_hinge_angle_error"] = float("inf")
+        return
+    final = np.asarray(result["final_positions"], dtype=float)
+    material = np.asarray(result["material"]) > 0
+    actual_panel_angles = _panel_angles_from_positions(final, material, layout)
+    target_panel_angles = _target_panel_angles(layout)
+    hinge_actual = []
+    hinge_target = []
+    hinge_errors = []
+    for center in layout.hinge_centers:
+        left_panel, right_panel = _hinge_neighbor_panels(layout, center)
+        actual_turn = _angle_delta(actual_panel_angles[right_panel], actual_panel_angles[left_panel])
+        target_turn = _angle_delta(target_panel_angles[right_panel], target_panel_angles[left_panel])
+        hinge_actual.append(actual_turn)
+        hinge_target.append(target_turn)
+        hinge_errors.append(abs(_angle_delta(actual_turn, target_turn)))
+    errors = np.asarray(hinge_errors, dtype=float)
+    result["actual_panel_angles"] = actual_panel_angles
+    result["target_panel_angles"] = target_panel_angles
+    result["actual_hinge_turns"] = np.asarray(hinge_actual, dtype=float)
+    result["target_hinge_turns"] = np.asarray(hinge_target, dtype=float)
+    result["hinge_angle_errors"] = errors
+    result["mean_hinge_angle_error"] = float(np.mean(errors)) if errors.size else 0.0
+    result["first_hinge_angle_error"] = float(errors[0]) if errors.size else 0.0
+
+
+def _panel_angles_from_positions(final_positions: np.ndarray, material: np.ndarray, layout: MechanismChainLayout) -> np.ndarray:
+    centerline = np.full((final_positions.shape[0], 2), np.nan, dtype=float)
+    for x in range(final_positions.shape[0]):
+        active = material[x]
+        if np.any(active):
+            pts = final_positions[x][active]
+            centerline[x, 0] = float(np.mean(pts[:, 0]))
+            centerline[x, 1] = float(np.mean(pts[:, 2]))
+    panel_angles = np.zeros(layout.panel_count, dtype=float)
+    for panel_id in range(layout.panel_count):
+        xs = np.where((layout.panel_id_x == panel_id) & (layout.roles_x != ROLE_HINGE))[0]
+        xs = xs[np.isfinite(centerline[xs, 0])]
+        if xs.size < 2:
+            panel_angles[panel_id] = 0.0
+            continue
+        start = centerline[xs[0]]
+        end = centerline[xs[-1]]
+        panel_angles[panel_id] = float(np.arctan2(end[1] - start[1], end[0] - start[0]))
+    return panel_angles
+
+
+def _target_panel_angles(layout: MechanismChainLayout) -> np.ndarray:
+    panel_angles = np.zeros(layout.panel_count, dtype=float)
+    for panel_id in range(layout.panel_count):
+        mask = (layout.panel_id_x == panel_id) & (layout.roles_x != ROLE_HINGE)
+        panel_angles[panel_id] = float(np.mean(layout.target_angle[mask])) if np.any(mask) else 0.0
+    return panel_angles
+
+
+def _hinge_neighbor_panels(layout: MechanismChainLayout, center: int) -> tuple[int, int]:
+    left_indices = np.where((np.arange(layout.panel_id_x.size) < center) & (layout.roles_x != ROLE_HINGE))[0]
+    right_indices = np.where((np.arange(layout.panel_id_x.size) > center) & (layout.roles_x != ROLE_HINGE))[0]
+    left = int(layout.panel_id_x[left_indices[-1]]) if left_indices.size else 0
+    right = int(layout.panel_id_x[right_indices[0]]) if right_indices.size else min(left + 1, layout.panel_count - 1)
+    return int(np.clip(left, 0, layout.panel_count - 1)), int(np.clip(right, 0, layout.panel_count - 1))
+
+
+def _angle_delta(a: float, b: float) -> float:
+    return float(np.arctan2(np.sin(a - b), np.cos(a - b)))
+
+
+def _mechanism_selection_key(result: dict) -> tuple[float, float, float]:
+    if result.get("invalid_reason"):
+        return (float("inf"), float("inf"), float("inf"))
+    first = float(result.get("first_hinge_angle_error", float("inf")))
+    mean = float(result.get("mean_hinge_angle_error", float("inf")))
+    shape = float(result.get("shape_error", float("inf")))
+    # Lexicographic, not reward-weight tuning: first make the critical first
+    # hinge mechanically plausible, then improve all hinge turns, then point fit.
+    return (first, mean, shape)
 
 
 def _apply_hinge_release(material: np.ndarray, layout: MechanismChainLayout, hinge_release: np.ndarray, config) -> None:
@@ -327,7 +511,7 @@ def _mechanism_invalid_reason(result: dict, config) -> str | None:
     return None
 
 
-def _append_mechanism_history(path: Path, iteration: int, result: dict, best: dict | None, source: str) -> None:
+def _append_mechanism_history(path: Path, iteration: int, result: dict, best: dict | None, source: str, elapsed_s: float) -> None:
     needs_header = not path.exists()
     with path.open("a", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -339,8 +523,13 @@ def _append_mechanism_history(path: Path, iteration: int, result: dict, best: di
                     "shape_error",
                     "reward",
                     "best_shape_error",
+                    "first_hinge_angle_error",
+                    "mean_hinge_angle_error",
                     "invalid_reason",
                     "B_magnitude",
+                    "elapsed_s",
+                    "actual_hinge_turns_json",
+                    "target_hinge_turns_json",
                     "params_json",
                 ]
             )
@@ -351,8 +540,13 @@ def _append_mechanism_history(path: Path, iteration: int, result: dict, best: di
                 result.get("shape_error"),
                 result.get("reward"),
                 best.get("shape_error") if best else "",
+                result.get("first_hinge_angle_error", ""),
+                result.get("mean_hinge_angle_error", ""),
                 result.get("invalid_reason", ""),
                 result.get("B_magnitude", ""),
+                elapsed_s,
+                json.dumps(np.asarray(result.get("actual_hinge_turns", []), dtype=float).tolist()),
+                json.dumps(np.asarray(result.get("target_hinge_turns", []), dtype=float).tolist()),
                 json.dumps(np.asarray(result.get("design_params", []), dtype=float).tolist()),
             ]
         )

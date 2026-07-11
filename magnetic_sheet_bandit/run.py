@@ -139,6 +139,11 @@ def main() -> int:
             init_samples=args.init_samples,
             candidate_count=args.candidate_count,
             archive_size=args.archive_size,
+            oracle_batch_size=args.oracle_batch_size,
+            parallel_workers=args.parallel_workers,
+            parallel_config=config,
+            parallel_backend=args.backend,
+            parallel_workdir=results_dir / "work",
         )
     else:
         physics_warm_starts = []

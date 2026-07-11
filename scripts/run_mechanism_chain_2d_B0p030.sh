@@ -13,5 +13,7 @@ python -m magnetic_sheet_bandit.run \
   --iterations 300 \
   --init-samples 12 \
   --candidate-count 96 \
+  --oracle-batch-size 12 \
+  --parallel-workers 12 \
   --archive-size 24 \
   --seed 11
