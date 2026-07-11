@@ -476,7 +476,7 @@ def _mechanism_selection_key(result: dict) -> tuple[float, float, float, float, 
     mean = float(result.get("mean_hinge_angle_error", float("inf")))
     worst = float(result.get("worst_hinge_angle_error", float("inf")))
     shape = float(result.get("shape_error", float("inf")))
-    fold_is_clear = first <= 0.10 and mean <= 0.22 and worst <= 0.45
+    fold_is_clear = first <= 0.08 and mean <= 0.28 and worst <= 0.58
     if fold_is_clear:
         # Once the crease-chain is mechanically clear enough, compare designs
         # by geometric fit. This avoids selecting an over-folded shape merely
