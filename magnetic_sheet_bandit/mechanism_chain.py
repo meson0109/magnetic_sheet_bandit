@@ -46,7 +46,11 @@ def mechanism_chain_param_count(config) -> int:
 def mechanism_chain_bounds(config) -> list[tuple[float, float]]:
     layout = build_mechanism_chain_layout(config)
     bounds: list[tuple[float, float]] = []
-    bounds += [(-np.pi, np.pi)] * layout.panel_count
+    # For this 2D folding grammar the magnetization only needs an x-z
+    # half-plane direction. Allowing the full [-pi, pi] range creates many
+    # equivalent or flipped torque states, which makes the search prefer
+    # wrapped/curled local optima instead of an origami-like crease chain.
+    bounds += [(-0.5 * np.pi, 0.5 * np.pi)] * layout.panel_count
     bounds += [(0.0, 1.0)] * layout.panel_count
     if bool(getattr(config.optimization, "mechanism_chain_allow_holes", True)):
         bounds += [(0.0, 1.0)] * len(layout.hinge_centers)
@@ -147,27 +151,39 @@ def decode_mechanism_chain_2d(params: np.ndarray, config) -> tuple[np.ndarray, n
 def mechanism_chain_seed_params(config, variants: int = 8) -> list[np.ndarray]:
     layout = build_mechanism_chain_layout(config)
     bounds = mechanism_chain_bounds(config)
-    panel_angles = np.zeros(layout.panel_count, dtype=float)
-    for panel_id in range(layout.panel_count):
-        mask = layout.panel_id_x == panel_id
-        if np.any(mask):
-            panel_angles[panel_id] = float(np.mean(layout.target_angle[mask]))
+    panel_angles = _target_panel_angles(layout)
 
     jumps = _hinge_jump_strength(layout)
     seeds: list[np.ndarray] = []
     signs = [1.0, -1.0]
-    gains = [0.8, 1.15, 0.55, 1.45]
+    gains = [0.75, 1.05, 1.35, 1.75, 2.15]
     for idx in range(max(1, int(variants))):
         sign = signs[idx % len(signs)]
         gain = gains[idx % len(gains)]
         params = np.zeros(len(bounds), dtype=float)
-        params[: layout.panel_count] = sign * gain * np.clip(panel_angles, -np.pi, np.pi)
+        params[: layout.panel_count] = sign * gain * panel_angles
         params[layout.panel_count : 2 * layout.panel_count] = np.clip(
-            0.35 + 0.55 * np.abs(np.sin(panel_angles)),
-            0.12,
+            0.45 + 0.45 * np.abs(np.sin(gain * panel_angles)),
+            0.25,
             1.0,
         )
         params[2 * layout.panel_count :] = np.clip(0.18 + 0.58 * jumps, 0.0, 0.82)
+        seeds.append(_clip(params, bounds))
+    # Strong panel-torque templates: origami-like folding is often driven by
+    # near-uniform panel actuation and passive compliant hinges, not smooth
+    # magnetization gradients everywhere.
+    levels = [0.85, 1.15, 1.45]
+    target_sign = np.sign(panel_angles)
+    for level in levels:
+        params = np.zeros(len(bounds), dtype=float)
+        params[: layout.panel_count] = level * target_sign
+        params[layout.panel_count : 2 * layout.panel_count] = 0.92
+        params[2 * layout.panel_count :] = np.clip(0.12 + 0.50 * jumps, 0.0, 0.76)
+        seeds.append(_clip(params, bounds))
+        params = np.zeros(len(bounds), dtype=float)
+        params[: layout.panel_count] = -level * target_sign
+        params[layout.panel_count : 2 * layout.panel_count] = 0.92
+        params[2 * layout.panel_count :] = np.clip(0.12 + 0.50 * jumps, 0.0, 0.76)
         seeds.append(_clip(params, bounds))
     return seeds
 
@@ -229,7 +245,17 @@ def mechanism_chain_search(
             else:
                 candidates.append(
                     (
-                        _sample_mechanism_candidate(rng, archive, low, high, span, next_index, iterations, candidate_count),
+                        _sample_mechanism_candidate(
+                            rng,
+                            archive,
+                            low,
+                            high,
+                            span,
+                            next_index,
+                            iterations,
+                            candidate_count,
+                            layout,
+                        ),
                         "mechanism_mutation",
                     )
                 )
@@ -281,6 +307,7 @@ def mechanism_chain_search(
                 f"source={source} shape_error={float(result['shape_error']):.6f} "
                 f"first_angle={float(result.get('first_hinge_angle_error', np.nan)):.4f} "
                 f"mean_angle={float(result.get('mean_hinge_angle_error', np.nan)):.4f} "
+                f"panel_angle={float(result.get('mean_panel_angle_error', np.nan)):.4f} "
                 f"best={float(best['shape_error']) if best else float('nan'):.6f} "
                 f"invalid={result.get('invalid_reason', '')} "
                 f"eval_time={elapsed_s:.2f}s",
@@ -365,6 +392,8 @@ def _attach_chain_angle_metrics(result: dict, layout: MechanismChainLayout) -> N
     if "final_positions" not in result or "material" not in result:
         result["mean_hinge_angle_error"] = float("inf")
         result["first_hinge_angle_error"] = float("inf")
+        result["worst_hinge_angle_error"] = float("inf")
+        result["mean_panel_angle_error"] = float("inf")
         return
     final = np.asarray(result["final_positions"], dtype=float)
     material = np.asarray(result["material"]) > 0
@@ -388,6 +417,15 @@ def _attach_chain_angle_metrics(result: dict, layout: MechanismChainLayout) -> N
     result["hinge_angle_errors"] = errors
     result["mean_hinge_angle_error"] = float(np.mean(errors)) if errors.size else 0.0
     result["first_hinge_angle_error"] = float(errors[0]) if errors.size else 0.0
+    result["worst_hinge_angle_error"] = float(np.max(errors)) if errors.size else 0.0
+    panel_errors = np.asarray(
+        [
+            abs(_angle_delta(actual_panel_angles[idx], target_panel_angles[idx]))
+            for idx in range(min(actual_panel_angles.size, target_panel_angles.size))
+        ],
+        dtype=float,
+    )
+    result["mean_panel_angle_error"] = float(np.mean(panel_errors)) if panel_errors.size else 0.0
 
 
 def _panel_angles_from_positions(final_positions: np.ndarray, material: np.ndarray, layout: MechanismChainLayout) -> np.ndarray:
@@ -433,13 +471,14 @@ def _angle_delta(a: float, b: float) -> float:
 
 def _mechanism_selection_key(result: dict) -> tuple[float, float, float]:
     if result.get("invalid_reason"):
-        return (float("inf"), float("inf"), float("inf"))
+        return (float("inf"), float("inf"), float("inf"), float("inf"), float("inf"))
     first = float(result.get("first_hinge_angle_error", float("inf")))
     mean = float(result.get("mean_hinge_angle_error", float("inf")))
+    worst = float(result.get("worst_hinge_angle_error", float("inf")))
     shape = float(result.get("shape_error", float("inf")))
-    # Lexicographic, not reward-weight tuning: first make the critical first
-    # hinge mechanically plausible, then improve all hinge turns, then point fit.
-    return (first, mean, shape)
+    # Lexicographic, not reward-weight tuning: first make every crease in the
+    # chain plausible, then protect the critical first hinge, then point fit.
+    return (worst, first, mean, shape)
 
 
 def _apply_hinge_release(material: np.ndarray, layout: MechanismChainLayout, hinge_release: np.ndarray, config) -> None:
@@ -468,6 +507,15 @@ def _hinge_jump_strength(layout: MechanismChainLayout) -> np.ndarray:
     return values / scale if scale > 1e-12 else np.zeros_like(values)
 
 
+def _hinge_jump_strength_from_layout(layout: MechanismChainLayout) -> np.ndarray:
+    if not layout.hinge_centers:
+        return np.zeros(0, dtype=float)
+    jumps = np.abs(np.diff(layout.target_angle, prepend=layout.target_angle[0]))
+    values = np.asarray([jumps[c] for c in layout.hinge_centers], dtype=float)
+    scale = float(np.max(values)) if values.size else 0.0
+    return values / scale if scale > 1e-12 else np.zeros_like(values)
+
+
 def _sample_mechanism_candidate(
     rng: np.random.Generator,
     archive: list[dict],
@@ -477,7 +525,10 @@ def _sample_mechanism_candidate(
     iteration: int,
     iterations: int,
     candidate_count: int,
+    layout: MechanismChainLayout | None = None,
 ) -> np.ndarray:
+    if layout is not None and (not archive or rng.random() < 0.50):
+        return _sample_target_chain_candidate(rng, low, high, layout)
     if not archive:
         return rng.uniform(low, high)
     elite_count = min(len(archive), max(3, int(np.sqrt(max(candidate_count, 1)))))
@@ -485,12 +536,54 @@ def _sample_mechanism_candidate(
     parent = elite[int(rng.integers(0, elite_count))]
     base = np.asarray(parent["design_params"], dtype=float)
     progress = iteration / max(iterations, 1)
-    sigma = (0.28 - 0.18 * progress) * span
-    if rng.random() < 0.18:
+    sigma = (0.18 - 0.10 * progress) * span
+    if rng.random() < 0.12:
         # Occasional mechanism-level restart, still inside the grammar.
+        if layout is not None:
+            return _sample_target_chain_candidate(rng, low, high, layout)
         return rng.uniform(low, high)
     proposal = base + rng.normal(0.0, sigma)
     return np.clip(proposal, low, high)
+
+
+def _sample_target_chain_candidate(
+    rng: np.random.Generator,
+    low: np.ndarray,
+    high: np.ndarray,
+    layout: MechanismChainLayout,
+) -> np.ndarray:
+    """Draw a candidate from the target panel-chain manifold.
+
+    This is a mechanism prior rather than a reward penalty: the candidate is
+    still free to vary, but it varies around the low-dimensional crease-chain
+    implied by the desired shape instead of sampling arbitrary wrapped panel
+    magnetization angles.
+    """
+    panel_angles = _target_panel_angles(layout)
+    hinge_jumps = _hinge_jump_strength_from_layout(layout)
+    panel_count = layout.panel_count
+    params = np.zeros_like(low)
+    target_sign = np.sign(panel_angles)
+    if rng.random() < 0.42:
+        level = float(rng.uniform(0.75, 1.45))
+        sign = 1.0 if rng.random() < 0.82 else -1.0
+        params[:panel_count] = sign * level * target_sign + rng.normal(0.0, 0.08, size=panel_count)
+    else:
+        gain = float(rng.uniform(0.65, 2.25))
+        sign = 1.0 if rng.random() < 0.78 else -1.0
+        offset = float(rng.normal(0.0, 0.12))
+        local = rng.normal(0.0, 0.12, size=panel_count)
+        params[:panel_count] = sign * gain * panel_angles + offset + local
+    activity_base = 0.42 + 0.42 * np.abs(np.sin(params[:panel_count]))
+    params[panel_count : 2 * panel_count] = np.clip(
+        activity_base + rng.normal(0.0, 0.08, size=panel_count),
+        0.18,
+        1.0,
+    )
+    if high.size > 2 * panel_count:
+        release = 0.18 + 0.58 * hinge_jumps + rng.normal(0.0, 0.10, size=hinge_jumps.size)
+        params[2 * panel_count :] = release
+    return np.clip(params, low, high)
 
 
 def _mechanism_invalid_reason(result: dict, config) -> str | None:
@@ -525,6 +618,8 @@ def _append_mechanism_history(path: Path, iteration: int, result: dict, best: di
                     "best_shape_error",
                     "first_hinge_angle_error",
                     "mean_hinge_angle_error",
+                    "worst_hinge_angle_error",
+                    "mean_panel_angle_error",
                     "invalid_reason",
                     "B_magnitude",
                     "elapsed_s",
@@ -542,6 +637,8 @@ def _append_mechanism_history(path: Path, iteration: int, result: dict, best: di
                 best.get("shape_error") if best else "",
                 result.get("first_hinge_angle_error", ""),
                 result.get("mean_hinge_angle_error", ""),
+                result.get("worst_hinge_angle_error", ""),
+                result.get("mean_panel_angle_error", ""),
                 result.get("invalid_reason", ""),
                 result.get("B_magnitude", ""),
                 elapsed_s,
